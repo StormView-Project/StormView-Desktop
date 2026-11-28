@@ -24,6 +24,7 @@ open = "5"
 arboard = { version = "3", default-features = false }
 notify-rust = "4"
 dark-light = "2"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
 [build-dependencies]
 slint-build = "1.18"

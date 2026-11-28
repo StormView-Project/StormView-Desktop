@@ -47,6 +47,16 @@ export component MapView inherits Rectangle {
             opacity: 0.65;
         }
         TileLayer { tiles: MapBridge.radar-tiles; layer-opacity: MapBridge.radar-opacity; }
+        // Live lightning: dots that fade from white-hot to orange over 15 minutes.
+        if MapBridge.has-lightning: Image {
+            x: MapBridge.lightning-x * 1px;
+            y: MapBridge.lightning-y * 1px;
+            width: MapBridge.lightning-w * 1px;
+            height: MapBridge.lightning-h * 1px;
+            source: MapBridge.lightning-image;
+            image-fit: fill;
+            image-rendering: smooth;
+        }
         TileLayer { tiles: MapBridge.alert-tiles; }
         TileLayer { tiles: MapBridge.label-tiles; }
         if MapBridge.has-pin: Rectangle {

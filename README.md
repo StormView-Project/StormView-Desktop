@@ -35,9 +35,21 @@ Live-network tests: `cargo test -- --ignored --nocapture`
 
 Preview the animated weather scene for any condition with `STORMVIEW_SCENE=<WMO code>[,night]`, for example `STORMVIEW_SCENE=95 cargo run` (thunderstorm) or `STORMVIEW_SCENE=2,night cargo run`. You can turn the scene off in Settings → Display → Layout.
 
+## Features at a glance
+
+Kept in step with the web app, [SkyView](https://github.com/StormView-Project/SkyView):
+
+- **Saved places:** click the location name to open *Places*. Star the current place to save it, then switch with one click. The forecasts for the last six places are cached on disk, so switching is instant and the app opens with the last forecast when there's no connection (it says how old it is).
+- **Home screen editing:** click the pencil in the sidebar header, or *Edit home screen* at the bottom. Drag sections by their handle, remove them, and use **Add widgets** for a searchable picker with live previews.
+- **Widgets:** *Rain in the Next Hour* (Open-Meteo's 15-minute precipitation), *Temperature* and *Wind & Gusts* graphs (hover for values), and *Historical Climate* (normals and records since 1991 from the ERA5 archive, fetched once a month per place).
+- **Lightning:** live strikes from the last 15 minutes from the Blitzortung.org network (toolbar ⚡ or Settings → Radar). Click a strike for its time, distance and direction. The connection is only open while the layer is on.
+- **Seasonal scenes:** petals in spring, motes and fireflies in summer, falling leaves in fall, icicles and frost in winter (Settings → Display → Weather scene; Automatic follows the date and hemisphere).
+- **Layout:** Auto / Desktop / Mobile, and a hideable sidebar (header button or `[`).
+- **Rain starting soon:** with notifications on, one heads-up per rain event when rain or snow is due within 45 minutes.
+
 ## Keyboard
 
-`Ctrl+,` or `F2` opens settings, `F3` moves to the next settings tab, `Space` plays or pauses the radar, `←` / `→` step through radar frames, `+` / `-` zoom, and `Esc` closes panels. Right-click the map for the context menu.
+`Ctrl+,` or `F2` opens settings, `F3` moves to the next settings tab, `Space` plays or pauses the radar, `←` / `→` step through radar frames, `+` / `-` zoom, `[` hides or shows the sidebar, and `Esc` closes panels. Right-click the map for the context menu.
 
 ## Layout
 

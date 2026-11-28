@@ -1,7 +1,7 @@
 import { MaterialPalette, ScrollView, TextField, CircularProgressIndicator } from "@material";
-import { Weather, Ui, Prefs } from "globals.slint";
+import { Weather, Ui, Prefs, WidgetRow } from "globals.slint";
 import { T, Icon, Shape, Pill, DialogFrame, ToolButton, Motion, Btn, CheckMark, PressFx, Feel } from "common.slint";
-import { Bars, MiniTiles } from "widgets.slint";
+import { Bars, MiniTiles, WidgetById } from "widgets.slint";
 
 component Scroller inherits ScrollView {
     in property <length> max-h: 520px;
@@ -181,16 +181,16 @@ export component Dialogs inherits Rectangle {
         Scroller {
             max-h: root.height - 260px;
             for f[i] in [
-                { icon: "desktop_windows-fill", title: "Truly native", desc: "Rewritten as a native Rust app on Slint's GPU renderer — no webview, no browser engine, smooth radar dragging." },
-                { icon: "palette-fill", title: "Material You, for real", desc: "Every color comes from Google’s dynamic color algorithm (Rust port, spec 2025). Pick a seed, a scheme style and contrast — or let the weather choose." },
-                { icon: "interests-fill", title: "Material 3 Expressive", desc: "Shape-library containers, springy motion, connected button groups and Slint's official Material 3 components." },
-                { icon: "radar-fill", title: "LibreWXR on a themed map", desc: "The base map is repainted with your color scheme; radar sits between the land and the labels." },
-                { icon: "notifications_active-fill", title: "Native alert notifications", desc: "NWS warnings and unhealthy-air alerts as system notifications." },
-                { icon: "smart_toy-fill", title: "Local weather assistant", desc: "Ask about the forecast with Ollama or any OpenAI-compatible local server." },
+                { icon: "location_on-fill", title: "Saved places", desc: "Click the location name to open Places. Star a place to save it, then switch with one click — recent forecasts are kept, so switching is instant (and works offline)." },
+                { icon: "dashboard_customize-fill", title: "Edit your home screen", desc: "Click the pencil in the sidebar header: drag sections to reorder, remove them, and add widgets from a picker with live previews." },
+                { icon: "rainy-fill", title: "New widgets", desc: "Rain in the Next Hour (15-minute steps), Temperature and Wind & Gusts graphs, and Historical Climate with normals and records since 1991." },
+                { icon: "bolt-fill", title: "Live lightning", desc: "Strikes from the last 15 minutes from the Blitzortung.org network — the ⚡ button in the toolbar. Click a strike for its time and distance." },
+                { icon: "partly_cloudy_day-fill", title: "Seasonal scenes", desc: "Petals in spring, fireflies on summer nights, falling leaves in fall, icicles and frost in winter. Settings → Display → Weather scene." },
+                { icon: "left_panel_close-fill", title: "More room for the map", desc: "Hide the sidebar with the header button or the [ key, and choose Auto, Desktop or Mobile layout. Plus a “rain starting soon” notification." },
             ]: HorizontalLayout {
                 spacing: 14px;
                 Shape {
-                    name: i == 0 ? "sunny" : i == 1 ? "4-leaf-clover" : i == 2 ? "flower" : i == 3 ? "8-leaf-clover" : i == 4 ? "soft-burst" : "puffy";
+                    name: i == 0 ? "sunny" : i == 1 ? "4-leaf-clover" : i == 2 ? "puffy" : i == 3 ? "soft-burst" : i == 4 ? "flower" : "8-leaf-clover";
                     size: 48px;
                     fill: mod(i, 3) == 0 ? MaterialPalette.primary_container : mod(i, 3) == 1 ? MaterialPalette.secondary_container : MaterialPalette.tertiary_container;
                     Icon { x: 12px; y: 12px; name: f.icon; tint: mod(i, 3) == 0 ? MaterialPalette.on_primary_container : mod(i, 3) == 1 ? MaterialPalette.on_secondary_container : MaterialPalette.on_tertiary_container; }
@@ -207,5 +207,161 @@ export component Dialogs inherits Rectangle {
             T { text: "Don’t show again until the next update"; role: "body-small"; muted: true; horizontal-stretch: 1; }
             Btn { text: "Got it"; clicked => { Ui.whats-new-open = false; Ui.dismiss-whats-new(wn.never); } }
         }
+    }
+
+    // ---------------------------------------------------------- places
+    DialogFrame {
+        open <=> Ui.places-open;
+        title: "Places";
+        icon: "location_on-fill";
+        card-width: 480px;
+        if Weather.has-location: Rectangle {
+            border-radius: 24px;
+            background: MaterialPalette.primary_container;
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 14px;
+                spacing: 12px;
+                Shape { name: "sunny"; size: 44px; fill: MaterialPalette.primary; Icon { x: 11px; y: 11px; name: "location_on-fill"; size: 22px; tint: MaterialPalette.on_primary; } }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: "Showing weather for"; font-size: 12px; font-weight: 500; color: MaterialPalette.on_primary_container; }
+                    Text { text: Prefs.location-title; font-size: 16px; font-weight: 600; color: MaterialPalette.on_primary_container; wrap: word-wrap; }
+                }
+                VerticalLayout { alignment: center; ToolButton {
+                    icon: Prefs.current-saved ? "star-fill" : "star";
+                    selected: Prefs.current-saved;
+                    size: 44px;
+                    clicked => { Prefs.toggle-save-current(); }
+                } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Btn {
+                kind: "tonal";
+                text: Prefs.locating ? "Locating…" : "Use my location";
+                icon: "my_location";
+                enabled: !Prefs.locating;
+                clicked => { Prefs.locate-me(); }
+            }
+            Btn { kind: "tonal"; text: "Search"; icon: "search"; clicked => { Ui.places-open = false; Ui.settings-tab = 0; Ui.settings-open = true; } }
+        }
+        T { text: "Saved places"; role: "title-small"; strong: true; color: MaterialPalette.primary; }
+        if Prefs.saved-places.length == 0: T { text: "Click the star to save places you check often, then switch between them here."; muted: true; wrap: word-wrap; }
+        Scroller {
+            max-h: root.height - 380px;
+            for p[i] in Prefs.saved-places: Rectangle {
+                height: 56px;
+                border-radius: Feel.morph && pfx.pressed ? 28px : 16px;
+                animate border-radius { duration: 250ms; easing: Motion.spring; }
+                background: p.active ? MaterialPalette.secondary_container : MaterialPalette.surface_container;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 4px;
+                    spacing: 12px;
+                    VerticalLayout { alignment: center; Icon { name: p.active ? "location_on-fill" : "location_city"; size: 22px; tint: p.active ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant; } }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+                        T { text: p.title; role: "body-large"; vertical-alignment: center; overflow: elide; }
+                        if p.subtitle != "": T { text: p.subtitle; role: "body-small"; muted: true; vertical-alignment: center; overflow: elide; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if p.active: VerticalLayout { alignment: center; Pill { text: "Now"; fill: MaterialPalette.primary; ink: MaterialPalette.on_primary; } }
+                }
+                pfx := PressFx { radius: parent.border-radius; clicked => { Prefs.pick-saved(i); } }
+                // Above the row's press area, so removing doesn't also pick the place.
+                ToolButton { x: parent.width - self.width - 6px; y: (parent.height - self.height) / 2; icon: "close"; size: 36px; visible: !p.active; clicked => { Prefs.remove-saved(i); } }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- add widgets
+    DialogFrame {
+        open <=> Ui.add-widgets-open;
+        title: "Add widgets";
+        icon: "widgets-fill";
+        card-width: 560px;
+        closed => { Prefs.widget-search(""); }
+        TextField {
+            label: "Search widgets";
+            edited(t) => { Prefs.widget-search(t); }
+        }
+        if Prefs.addable.length == 0: VerticalLayout {
+            padding: 24px;
+            spacing: 8px;
+            HorizontalLayout { alignment: center; Icon { name: "done_all"; size: 40px; tint: MaterialPalette.on_surface_variant; } }
+            T { text: "Nothing to add here — every matching widget is already on your home screen."; muted: true; wrap: word-wrap; horizontal-alignment: center; }
+        }
+        Scroller {
+            max-h: root.height - 260px;
+            for w in Prefs.addable: Rectangle {
+                border-radius: Feel.morph && afx.pressed ? 32px : 24px;
+                animate border-radius { duration: 250ms; easing: Motion.spring; }
+                background: MaterialPalette.surface_container;
+                height: acol.preferred-height;
+                acol := VerticalLayout {
+                    padding: 10px;
+                    spacing: 10px;
+                    // Live preview (static icon tile for widgets that would start a download).
+                    Rectangle {
+                        property <bool> live: Weather.has-data && w.id != "climate" && w.id != "futureWeather" && w.id != "monthOutlook";
+                        height: self.live && !pv.empty ? min(180px, pv.preferred-height) : 96px;
+                        border-radius: 18px;
+                        clip: true;
+                        background: MaterialPalette.surface_container_low;
+                        pv := WidgetById { id: parent.live ? w.id : ""; width: parent.width; y: 0; height: self.preferred-height; visible: parent.live; }
+                        if !self.live || pv.empty: Shape {
+                            name: "soft-burst";
+                            size: 64px;
+                            fill: MaterialPalette.primary_container;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            Icon { x: 16px; y: 16px; name: w.icon + "-fill"; size: 32px; tint: MaterialPalette.on_primary_container; }
+                        }
+                        if self.live && !pv.empty && pv.preferred-height > 180px: Rectangle {
+                            y: parent.height - 40px;
+                            height: 40px;
+                            background: @linear-gradient(180deg, MaterialPalette.surface_container_low.with-alpha(0) 0%, MaterialPalette.surface_container_low 100%);
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            T { text: w.label; role: "title-small"; strong: true; }
+                            T { text: w.desc; role: "body-small"; muted: true; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: MaterialPalette.primary;
+                            Icon { name: "add"; size: 22px; tint: MaterialPalette.on_primary; }
+                        } }
+                    }
+                }
+                afx := PressFx { radius: parent.border-radius; clicked => { Prefs.add-widget(w.id); } }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- lightning strike
+    DialogFrame {
+        open <=> Ui.strike-open;
+        title: "Lightning strike";
+        icon: "bolt-fill";
+        card-width: 420px;
+        T { text: Weather.strike-ago; role: "title-medium"; color: MaterialPalette.tertiary; }
+        for r in Weather.strike-rows: HorizontalLayout {
+            spacing: 12px;
+            T { text: r.key; muted: true; width: 80px; }
+            T { text: r.value; role: "label-large"; wrap: word-wrap; horizontal-stretch: 1; }
+        }
+        if Weather.strike-more != "": T { text: Weather.strike-more; role: "body-small"; muted: true; wrap: word-wrap; }
+        T { text: "Detected by the Blitzortung.org sensor network"; role: "label-small"; muted: true; }
     }
 }

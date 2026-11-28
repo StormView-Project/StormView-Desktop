@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::http::get_json;
+use crate::http::{get_json, get_json_timeout};
 use crate::weather::Units;
 
 const NOMINATIM: &str = "https://nominatim.openstreetmap.org";
 const AIR_QUALITY: &str = "https://air-quality-api.open-meteo.com/v1/air-quality";
 const SEASONAL: &str = "https://seasonal-api.open-meteo.com/v1/seasonal";
+const OPEN_METEO: &str = "https://api.open-meteo.com/v1/forecast";
+const ARCHIVE: &str = "https://archive-api.open-meteo.com/v1/archive";
 pub const LIBREWXR_API: &str = "https://api.librewxr.net/public/weather-maps.json";
 const LIBREWXR_HOST: &str = "https://api.librewxr.net";
 const NWS_ACTIVE: &str = "https://api.weather.gov/alerts/active?status=actual&message_type=alert,update";
@@ -32,6 +34,13 @@ pub struct Place {
     pub country: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
+}
+
+impl Place {
+    /// Within about a kilometre: the same place for saving and switching.
+    pub fn same_as(&self, o: &Place) -> bool {
+        (self.lat - o.lat).abs() < 0.01 && (self.lon - o.lon).abs() < 0.01
+    }
 }
 
 fn place_name(addr: &Value, fallback: &str) -> String {
@@ -259,6 +268,130 @@ snowfall_sum,wind_speed_10m_max,wind_gusts_10m_max,relative_humidity_2m_mean,clo
         })
         // Dates at the edge of the model's range come back present but empty.
         .filter(|d| d.temp_max.is_some() || d.temp_min.is_some() || d.precip_sum.is_some())
+        .collect())
+}
+
+// ------------------------------------------------------- 15-minute nowcast
+
+/// One 15-minute precipitation step. `precip` is in the user's units (in or mm).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NowcastStep {
+    pub time: i64, // epoch ms
+    pub precip: f64,
+    pub prob: Option<f64>,
+    pub snow: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Nowcast {
+    pub steps: Vec<NowcastStep>,
+    pub fetched_at: i64,
+}
+
+/// Precipitation for the next ~2 hours in 15-minute steps. Open-Meteo blends
+/// high-resolution models (HRRR in the US, ICON-D2 / AROME in Europe) and
+/// interpolates hourly data elsewhere. Used whatever the forecast provider is.
+pub async fn fetch_nowcast(client: &Client, lat: f64, lon: f64, units: Units) -> Result<Nowcast> {
+    let p = if units == Units::Metric { "mm" } else { "inch" };
+    let url = format!(
+        "{OPEN_METEO}?latitude={lat:.4}&longitude={lon:.4}&minutely_15=precipitation,precipitation_probability,snowfall\
+&past_minutely_15=1&forecast_minutely_15=10&precipitation_unit={p}&timezone=auto&timeformat=unixtime"
+    );
+    let d: Value = get_json_timeout(client, &url, None, std::time::Duration::from_secs(15)).await?;
+    let m = &d["minutely_15"];
+    let at = |k: &str, i: usize| m[k].get(i).and_then(Value::as_f64);
+    let steps = m["time"]
+        .as_array()
+        .map(|t| {
+            t.iter()
+                .enumerate()
+                .map(|(i, t)| NowcastStep {
+                    time: t.as_i64().unwrap_or(0) * 1000,
+                    precip: at("precipitation", i).unwrap_or(0.0),
+                    prob: at("precipitation_probability", i),
+                    snow: at("snowfall", i).unwrap_or(0.0) > 0.0,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Nowcast { steps, fetched_at: chrono::Utc::now().timestamp_millis() })
+}
+
+// ------------------------------------------------------- historical climate
+
+/// Day-of-year climate stats from the 1991–last-year archive. °C and mm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClimateDay {
+    pub normal_high: f64,
+    pub normal_low: f64,
+    pub record_high: f64,
+    pub record_high_year: i32,
+    pub record_low: f64,
+    pub record_low_year: i32,
+    pub normal_precip: f64,
+    pub years: usize,
+}
+
+/// Index 0..365 by month-day so leap years line up (Feb 29 = 59).
+pub fn day_of_year(month: u32, day: u32) -> usize {
+    use chrono::Datelike;
+    chrono::NaiveDate::from_ymd_opt(2000, month, day).map(|d| d.ordinal0() as usize).unwrap_or(0)
+}
+
+/// Normals and records for every day of the year, from Open-Meteo's ERA5 archive
+/// (1991 through last year). A normal is the average over a ±3-day window across
+/// all years, which smooths out single odd days; records are for the exact date.
+/// ~360 KB to download, so callers cache the (much smaller) result.
+pub async fn fetch_climate(client: &Client, lat: f64, lon: f64) -> Result<Vec<ClimateDay>> {
+    use chrono::Datelike;
+    let last_year = chrono::Local::now().year() - 1;
+    let url = format!(
+        "{ARCHIVE}?latitude={lat:.2}&longitude={lon:.2}&start_date=1991-01-01&end_date={last_year}-12-31\
+&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto"
+    );
+    let d: Value = get_json_timeout(client, &url, None, std::time::Duration::from_secs(60)).await?;
+    let dl = &d["daily"];
+    struct Acc { hi: Vec<f64>, lo: Vec<f64>, pr: Vec<f64>, rh: f64, rh_y: i32, rl: f64, rl_y: i32 }
+    let mut acc: Vec<Acc> = (0..366).map(|_| Acc { hi: vec![], lo: vec![], pr: vec![], rh: f64::NEG_INFINITY, rh_y: 0, rl: f64::INFINITY, rl_y: 0 }).collect();
+    let at = |k: &str, i: usize| dl[k].get(i).and_then(Value::as_f64);
+    for (i, t) in dl["time"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+        let Some(iso) = t.as_str() else { continue };
+        let mut parts = iso.split('-').map(|x| x.parse::<u32>().unwrap_or(1));
+        let (y, m, dd) = (parts.next().unwrap_or(2000) as i32, parts.next().unwrap_or(1), parts.next().unwrap_or(1));
+        let a = &mut acc[day_of_year(m, dd)];
+        if let Some(hi) = at("temperature_2m_max", i) {
+            a.hi.push(hi);
+            if hi > a.rh { a.rh = hi; a.rh_y = y; }
+        }
+        if let Some(lo) = at("temperature_2m_min", i) {
+            a.lo.push(lo);
+            if lo < a.rl { a.rl = lo; a.rl_y = y; }
+        }
+        if let Some(p) = at("precipitation_sum", i) {
+            a.pr.push(p);
+        }
+    }
+    let window = |k: usize, pick: &dyn Fn(&Acc) -> &Vec<f64>| {
+        let vals: Vec<f64> = (-3i32..=3).flat_map(|o| pick(&acc[(k as i32 + o).rem_euclid(366) as usize]).iter().copied()).collect();
+        if vals.is_empty() { f64::NAN } else { vals.iter().sum::<f64>() / vals.len() as f64 }
+    };
+    // JSON has no NaN/Infinity, so days without data become zeros with `years: 0`.
+    let f = |v: f64| if v.is_finite() { v } else { 0.0 };
+    Ok((0..366)
+        .map(|k| {
+            let (nh, nl) = (window(k, &|a| &a.hi), window(k, &|a| &a.lo));
+            let ok = nh.is_finite() && nl.is_finite() && acc[k].rh.is_finite() && acc[k].rl.is_finite();
+            ClimateDay {
+                normal_high: f(nh),
+                normal_low: f(nl),
+                record_high: f(acc[k].rh),
+                record_high_year: acc[k].rh_y,
+                record_low: f(acc[k].rl),
+                record_low_year: acc[k].rl_y,
+                normal_precip: f(window(k, &|a| &a.pr)),
+                years: if ok { acc[k].hi.len() } else { 0 },
+            }
+        })
         .collect())
 }
 

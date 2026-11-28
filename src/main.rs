@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assistant;
+mod cache;
 mod error;
 mod http;
+mod lightning;
 mod map;
 mod present;
 mod scene;
@@ -27,11 +29,11 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, SharedString, Timer, TimerMode};
 
 use present::{icon, model, time_str};
-use services::{Place, RadarFrame};
-use settings::{Settings, DETAIL_FIELDS, WIDGET_IDS};
+use services::{ClimateDay, Nowcast, Place, RadarFrame};
+use settings::{widget_info, widget_label, Settings, DETAIL_FIELDS};
 use weather::{Alert, Units, WeatherData};
 
-const WHATS_NEW_VERSION: &str = "native-2.0";
+const WHATS_NEW_VERSION: &str = "native-2.1";
 
 /* ------------------------------------------------------------ plumbing */
 
@@ -75,6 +77,23 @@ struct State {
     chat: Vec<assistant::ChatMessage>,
     toast_timer: Timer,
     weather_seq: u64,
+    /// Precipitation in 15-minute steps for the next couple of hours.
+    nowcast: Option<Nowcast>,
+    /// Historical climate for (place key, table); `climate_failed` after an error.
+    climate: Option<(String, Vec<ClimateDay>)>,
+    climate_loading: Option<String>,
+    climate_failed: bool,
+    /// The forecast on screen is the last saved one (no connection); its notice.
+    offline: Option<String>,
+    /// Add widgets search text.
+    widget_query: String,
+    /// Strike shown in the lightning dialog, and how many others were nearby.
+    strike: Option<(lightning::Strike, usize)>,
+}
+
+thread_local! {
+    /// Edit mode: each section's (y, height) in the edit list, reported by the UI.
+    static EDIT_GEOM: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -200,7 +219,8 @@ fn sync_prefs() {
         p.set_contrast(s.contrast.clone().into());
         p.set_map_style(s.map_style.clone().into());
         p.set_sidebar(s.sidebar_position.clone().into());
-        p.set_compact(s.compact_layout);
+        p.set_layout_mode(s.layout_mode.clone().into());
+        p.set_sidebar_collapsed(s.sidebar_collapsed);
         p.set_weather_scene(s.weather_scene);
         p.set_weather_api(s.weather_api.clone().into());
         p.set_units(s.units.clone().into());
@@ -216,18 +236,40 @@ fn sync_prefs() {
             Toggle { id: "radarSmooth".into(), label: "Smoothing".into(), on: s.radar_smooth },
             Toggle { id: "radarSnow".into(), label: "Snow colors".into(), on: s.radar_snow },
             Toggle { id: "showSatellite".into(), label: "Satellite imagery".into(), on: s.show_satellite },
+            Toggle { id: "showLightning".into(), label: "Lightning strikes".into(), on: s.show_lightning },
             Toggle { id: "showArrows".into(), label: "Storm motion arrows".into(), on: s.show_arrows },
         ]));
-        p.set_widgets(model(
+        p.set_show_satellite(s.show_satellite);
+        p.set_show_lightning(s.show_lightning);
+        let row = |w: &settings::WidgetPref| {
+            let (ic, desc) = widget_info(&w.id);
+            WidgetRow { id: w.id.clone().into(), label: widget_label(&w.id).into(), enabled: w.enabled, icon: ic.into(), desc: desc.into() }
+        };
+        p.set_widgets(model(s.widgets.iter().map(row).collect()));
+        p.set_home_widgets(model(s.widgets.iter().filter(|w| w.enabled).map(row).collect()));
+        let q = st.widget_query.trim().to_lowercase();
+        p.set_addable(model(
             s.widgets
                 .iter()
-                .map(|w| WidgetRow {
-                    id: w.id.clone().into(),
-                    label: WIDGET_IDS.iter().find(|x| x.0 == w.id).map(|x| x.1).unwrap_or("").into(),
-                    enabled: w.enabled,
+                .filter(|w| !w.enabled)
+                .filter(|w| q.is_empty() || widget_label(&w.id).to_lowercase().contains(&q) || widget_info(&w.id).1.to_lowercase().contains(&q))
+                .map(row)
+                .collect(),
+        ));
+        p.set_current_saved(s.location.as_ref().is_some_and(|l| s.saved_locations.iter().any(|x| x.same_as(l))));
+        p.set_saved_places(model(
+            s.saved_locations
+                .iter()
+                .map(|x| PlaceRow {
+                    title: x.name.clone().into(),
+                    subtitle: x.state.clone().into(),
+                    active: s.location.as_ref().is_some_and(|l| l.same_as(x)),
                 })
                 .collect(),
         ));
+        p.set_scene_season(s.scene_season.clone().into());
+        p.set_scene_season_desc(scene::season_desc(&s.scene_season).into());
+        p.set_notif_rain(s.notif_rain);
         p.set_details_enabled(s.widget_enabled("details"));
         p.set_aqi_enabled(s.widget_enabled("aqi"));
         p.set_aqi_pollutants(s.aqi_show_pollutants);
@@ -307,7 +349,120 @@ fn represent() {
     st(|s| {
         if let Some(w) = &s.weather {
             present::apply(&a, w, &s.alerts, &s.s, s.primary, s.dark);
+            if let Some(note) = &s.offline {
+                a.global::<Weather>().set_notice(note.clone().into());
+            }
         }
+        present::apply_rain(&a, s.nowcast.as_ref(), &s.s);
+        let key = s.s.location.as_ref().map(climate_key);
+        let days = s.climate.as_ref().filter(|c| Some(&c.0) == key.as_ref()).map(|c| c.1.as_slice());
+        present::apply_climate(&a, days, s.climate_failed, s.weather.as_ref(), &s.s);
+    });
+    ensure_climate();
+}
+
+/* ------------------------------------------------------------ cached forecasts */
+
+fn current_weather_key(s: &Settings) -> Option<String> {
+    s.location.as_ref().map(|l| cache::weather_key(l, &s.weather_api, &s.units))
+}
+
+/// Show the saved forecast for the current place (if any) while the fresh one loads.
+fn show_cached_weather() {
+    let Some(key) = st(|s| current_weather_key(&s.s)).flatten() else { return };
+    if let Some(d) = cache::last_weather(&key) {
+        st(|s| {
+            if s.weather.is_none() {
+                s.weather = Some(d);
+            }
+        });
+        represent();
+    }
+}
+
+/* ------------------------------------------------------------ nowcast */
+
+fn refresh_nowcast() {
+    let Some((Some(loc), units)) = st(|s| (s.s.location.clone(), s.s.units.clone())) else { return };
+    bg(async move { services::fetch_nowcast(&http(), loc.lat, loc.lon, Units::parse(&units)).await }, move |res| {
+        // Keep the previous nowcast on failure; the widget says how old it is.
+        let Ok(nc) = res else { return };
+        let same = st(|s| s.s.location.as_ref().is_some_and(|l| l.same_as(&loc))).unwrap_or(false);
+        if !same {
+            return;
+        }
+        st(|s| s.nowcast = Some(nc));
+        represent();
+        notify_rain_soon();
+    });
+}
+
+/// "Rain starting around 4:15 PM": once per rain event, only while it's dry now.
+fn notify_rain_soon() {
+    let Some(Some((steps, metric, place))) = st(|s| {
+        if !s.s.notifications_enabled || !s.s.notif_rain {
+            return None;
+        }
+        Some((s.nowcast.as_ref()?.steps.clone(), s.s.metric(), s.s.location.as_ref()?.name.clone()))
+    }) else { return };
+    let now = chrono::Utc::now().timestamp_millis();
+    let steps: Vec<_> = steps.into_iter().filter(|st| st.time + 15 * 60_000 > now).collect();
+    let wet = |p: f64| p >= present::rain_bands(metric).0;
+    if steps.first().is_none_or(|st| wet(st.precip)) {
+        return;
+    }
+    let Some(start) = steps.iter().find(|st| st.time - now <= 45 * 60_000 && wet(st.precip)) else { return };
+    if now - cache::last_rain_notice() < 2 * 60 * 60_000 {
+        return; // one notification per rain event
+    }
+    cache::set_rain_notice(now);
+    let what = if start.snow { "Snow" } else { "Rain" };
+    let mins = (((start.time - now) as f64 / 60_000.0 / 5.0).round() * 5.0).max(15.0);
+    notify(&format!("{what} starting around {}", time_str(start.time)), &format!("{what} is expected near {place} in the next {mins} minutes."));
+}
+
+/* ------------------------------------------------------------ historical climate */
+
+fn climate_key(p: &Place) -> String {
+    format!("{:.2},{:.2}", p.lat, p.lon)
+}
+
+/// Load the climate table when the widget is on: memory, then disk (a month), then the archive.
+fn ensure_climate() {
+    let Some(Some((loc, key))) = st(|s| {
+        if !s.s.widget_enabled("climate") {
+            return None;
+        }
+        let loc = s.s.location.clone()?;
+        let key = climate_key(&loc);
+        let have = s.climate.as_ref().is_some_and(|c| c.0 == key);
+        if have || s.climate_failed || s.climate_loading.as_ref() == Some(&key) {
+            return None;
+        }
+        s.climate_loading = Some(key.clone());
+        Some((loc, key))
+    }) else { return };
+    if let Some(days) = cache::climate(loc.lat, loc.lon) {
+        st(|s| {
+            s.climate = Some((key, days));
+            s.climate_loading = None;
+        });
+        represent();
+        return;
+    }
+    bg(async move { services::fetch_climate(&http(), loc.lat, loc.lon).await }, move |res| {
+        st(|s| s.climate_loading = None);
+        match res {
+            Ok(days) => {
+                cache::save_climate(loc.lat, loc.lon, &days);
+                st(|s| s.climate = Some((key, days)));
+            }
+            Err(e) => {
+                eprintln!("[climate] {e}");
+                st(|s| s.climate_failed = true);
+            }
+        }
+        represent();
     });
 }
 
@@ -356,13 +511,33 @@ fn refresh_weather() {
             match res {
                 Ok(d) => {
                     let adaptive = st(|s| {
+                        if let Some(key) = current_weather_key(&s.s) {
+                            cache::save_weather(&key, &d);
+                        }
                         s.weather = Some(d);
+                        s.offline = None;
                         s.s.color_source == "adaptive"
                     })
                     .unwrap_or(false);
                     if adaptive { apply_theme() } else { represent() }
                 }
-                Err(e) => a.global::<Weather>().set_error(e.to_string().into()),
+                Err(e) => {
+                    // Keep the last forecast on screen and say how old it is.
+                    let shown = st(|s| {
+                        if s.weather.is_none() {
+                            s.weather = current_weather_key(&s.s).and_then(|k| cache::last_weather(&k));
+                        }
+                        let when = s.weather.as_ref().map(|w| present::local(w.fetched_at).format("%a at %-I:%M %p").to_string());
+                        s.offline = when.map(|w| format!("Couldn’t reach the weather service — showing the forecast from {w}."));
+                        s.offline.is_some()
+                    })
+                    .unwrap_or(false);
+                    if shown {
+                        represent();
+                    } else {
+                        a.global::<Weather>().set_error(e.to_string().into());
+                    }
+                }
             }
         },
     );
@@ -384,13 +559,20 @@ fn set_location(p: Place) {
         s.s.location = Some(p.clone());
         s.weather = None;
         s.alerts.clear();
+        s.nowcast = None;
+        s.offline = None;
+        s.climate_failed = false;
     });
     save();
     sync_prefs();
     if let Some(a) = win() {
         a.global::<Weather>().set_has_data(false);
         a.global::<Ui>().set_welcome_open(false);
+        a.global::<Ui>().set_places_open(false);
     }
+    show_cached_weather();
+    represent();
+    refresh_nowcast();
     map::with(|e| {
         e.location = Some((map::lon_to_x(p.lon), map::lat_to_y(p.lat)));
         let z = e.zoom.max(7.5);
@@ -691,6 +873,66 @@ fn refresh_aqi() {
     });
 }
 
+/* ------------------------------------------------------------ lightning */
+
+/// Connect or disconnect the Blitzortung feed to match the setting.
+fn apply_lightning() {
+    let on = st(|s| s.s.show_lightning).unwrap_or(false);
+    if on {
+        lightning::start(RT.get().unwrap());
+        draw_lightning();
+    } else {
+        lightning::stop();
+        map::with(|e| e.set_lightning(None));
+        st(|s| s.strike = None);
+        if let Some(a) = win() {
+            a.global::<Ui>().set_strike_open(false);
+        }
+    }
+}
+
+fn draw_lightning() {
+    if !st(|s| s.s.show_lightning).unwrap_or(false) {
+        return;
+    }
+    let strikes = lightning::recent();
+    map::with(|e| e.set_lightning(Some(&strikes)));
+}
+
+/// Fill the strike dialog: time, distance and direction from the weather location.
+fn show_strike() {
+    let Some(a) = win() else { return };
+    let Some(Some(((strike, more), loc, metric))) = st(|s| s.strike.map(|x| (x, s.s.location.clone(), s.s.metric()))) else { return };
+    let (lat, lon) = (strike.lat, strike.lon);
+    let secs = ((chrono::Utc::now().timestamp_millis() - strike.time).max(0) / 1000) as i64;
+    let w = a.global::<Weather>();
+    w.set_strike_ago(if secs < 60 { format!("{secs} s ago") } else { format!("{} min {} s ago", secs / 60, secs % 60) }.into());
+    let mut rows = vec![KeyValue { key: "Time".into(), value: present::local(strike.time).format("%-I:%M:%S %p").to_string().into() }];
+    if let Some(l) = loc {
+        let rad = std::f64::consts::PI / 180.0;
+        let (d_lat, d_lon) = ((lat - l.lat) * rad, (lon - l.lon) * rad);
+        let h = (d_lat / 2.0).sin().powi(2) + (l.lat * rad).cos() * (lat * rad).cos() * (d_lon / 2.0).sin().powi(2);
+        let km = 2.0 * 6371.0 * h.sqrt().asin();
+        let y = d_lon.sin() * (lat * rad).cos();
+        let x = (l.lat * rad).cos() * (lat * rad).sin() - (l.lat * rad).sin() * (lat * rad).cos() * d_lon.cos();
+        let bearing = (y.atan2(x) / rad + 360.0) % 360.0;
+        let d = if metric { km } else { km / 1.609 };
+        let amount = if d < 10.0 { format!("{d:.1}") } else { format!("{}", d.round()) };
+        let where_ = if d < 0.5 {
+            format!("Right at {}", l.name)
+        } else {
+            format!("{amount} {} {} of {}", if metric { "km" } else { "mi" }, weather::wind_label(bearing), l.name)
+        };
+        rows.push(KeyValue { key: "Distance".into(), value: where_.into() });
+    }
+    rows.push(KeyValue {
+        key: "Location".into(),
+        value: format!("{:.4}° {}, {:.4}° {}", lat.abs(), if lat >= 0.0 { "N" } else { "S" }, lon.abs(), if lon >= 0.0 { "E" } else { "W" }).into(),
+    });
+    w.set_strike_rows(model(rows));
+    w.set_strike_more(if more > 0 { format!("{more} more strike{} right around here in the last 15 minutes", if more > 1 { "s" } else { "" }) } else { String::new() }.into());
+}
+
 /* ------------------------------------------------------------ dialogs */
 
 fn show_alert_dialog(title: &str, alerts: Vec<Alert>) {
@@ -702,6 +944,19 @@ fn show_alert_dialog(title: &str, alerts: Vec<Alert>) {
 }
 
 fn map_clicked(x: f64, y: f64) {
+    // Strikes sit above alert polygons, so they win. Dots are tiny: look a few px around.
+    if st(|s| s.s.show_lightning).unwrap_or(false) {
+        let strikes = lightning::recent();
+        let near = map::with(|e| e.strikes_near(x, y, 8.0, &strikes)).unwrap_or_default();
+        if let Some(first) = near.first() {
+            st(|s| s.strike = Some((*first, near.len() - 1)));
+            show_strike();
+            if let Some(a) = win() {
+                a.global::<Ui>().set_strike_open(true);
+            }
+            return;
+        }
+    }
     let hits = map::with(|e| e.alerts_at(x, y)).unwrap_or_default();
     if !hits.is_empty() {
         let mut seen = HashSet::new();
@@ -751,6 +1006,7 @@ fn set_str(key: &str, v: &str) {
     let mut weather_changed = false;
     let mut radar_changed = false;
     let mut map_layer = false;
+    let mut weather_changed_view = false;
     st(|st| {
         let s = &mut st.s;
         match key {
@@ -768,6 +1024,8 @@ fn set_str(key: &str, v: &str) {
             "mapStyle" => { s.map_style = v; theme_changed = true; }
             "pressStyle" => s.press_style = v,
             "sidebar" => s.sidebar_position = v,
+            "layoutMode" => s.layout_mode = v,
+            "sceneSeason" => { s.scene_season = v; weather_changed_view = true; }
             "weatherApi" => { s.weather_api = v; weather_changed = true; }
             "units" => { s.units = v; weather_changed = true; }
             "mapLayer" => { s.map_layer = v; radar_changed = true; map_layer = true; }
@@ -787,7 +1045,19 @@ fn set_str(key: &str, v: &str) {
         apply_theme();
     }
     if weather_changed {
+        // New units or provider: show that combination's saved forecast meanwhile.
+        st(|s| {
+            s.weather = None;
+            s.offline = None;
+        });
+        show_cached_weather();
         refresh_weather();
+        if key == "units" {
+            refresh_nowcast();
+        }
+    }
+    if weather_changed_view {
+        represent();
     }
     if radar_changed {
         apply_radar_params();
@@ -805,10 +1075,11 @@ fn set_bool(key: &str, v: bool) {
     let mut alerts = false;
     let mut weather = false;
     let mut frames = false;
+    let mut lightning_changed = false;
     st(|st| {
         let s = &mut st.s;
         match key {
-            "compact" => s.compact_layout = v,
+            "sidebarCollapsed" => s.sidebar_collapsed = v,
             "weatherScene" => s.weather_scene = v,
             "customFrame" => s.custom_frame = v,
             "showNowcast" => { s.show_nowcast = v; frames = true; }
@@ -817,12 +1088,14 @@ fn set_bool(key: &str, v: bool) {
             "radarSnow" => { s.radar_snow = v; radar = true; }
             "showSatellite" => { s.show_satellite = v; radar = true; }
             "showArrows" => { s.show_arrows = v; radar = true; }
+            "showLightning" => { s.show_lightning = v; lightning_changed = true; }
             "polygons" => { s.show_alert_polygons = v; alerts = true; }
             "advisories" => { s.show_advisories = v; alerts = true; }
             "aqiPollutants" => { s.aqi_show_pollutants = v; weather = true; }
             "notifications" => s.notifications_enabled = v,
             "notifNws" => s.notif_nws = v,
             "notifAqi" => s.notif_aqi = v,
+            "notifRain" => s.notif_rain = v,
             k if k.starts_with("widget:") => {
                 let id = &k[7..];
                 if let Some(w) = s.widgets.iter_mut().find(|w| w.id == id) {
@@ -854,6 +1127,9 @@ fn set_bool(key: &str, v: bool) {
     }
     if weather {
         represent();
+    }
+    if lightning_changed {
+        apply_lightning();
     }
     if key == "notifications" && v {
         notify("StormView notifications are on", "You'll be alerted about NWS warnings and unhealthy air for your location.");
@@ -955,8 +1231,33 @@ fn weather_context(s: &State) -> String {
 
 fn push_chat() {
     let Some(a) = win() else { return };
-    let msgs = st(|s| s.chat.iter().map(|m| ChatMsg { user: m.role == "user", text: m.content.clone().into() }).collect()).unwrap_or_default();
+    let msgs = st(|s| {
+        s.chat
+            .iter()
+            .map(|m| {
+                let user = m.role == "user";
+                ChatMsg { user, text: m.content.trim().to_string().into(), rich: if user { Default::default() } else { reply_text(&m.content) } }
+            })
+            .collect()
+    })
+    .unwrap_or_default();
     a.global::<Ui>().set_chat(model(msgs));
+}
+
+/// The light Markdown small models like to answer in (paragraphs, "- " / "1. " lists,
+/// **bold**), rendered as styled text. Headings are flattened; raw HTML is escaped.
+fn reply_text(text: &str) -> slint::StyledText {
+    let md: String = text
+        .trim()
+        .lines()
+        .map(|l| {
+            let t = l.trim_start();
+            let t = if t.starts_with('#') { t.trim_start_matches('#').trim_start() } else { l };
+            t.replace('<', "&lt;").replace('>', "&gt;")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    slint::StyledText::from_markdown(&md).unwrap_or_else(|_| slint::StyledText::from_plain_text(text.trim()))
 }
 
 fn send_chat(text: String) {
@@ -1198,14 +1499,30 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         use slint::winit_030::{winit::window::ResizeDirection, WinitWindowAccessor};
         let ui = app.global::<Ui>();
+        // Once the compositor owns a move/resize it also swallows the button release
+        // (Wayland never sends it; winit even skips its "pointer left" while a button is
+        // down). Slint would then keep the mouse grab on the title bar forever, so every
+        // later click anywhere in the window started another window drag. Hand Slint the
+        // missing release ourselves, after the current event finishes dispatching.
+        fn release_grab(w: slint::Weak<AppWindow>, x: f32, y: f32) {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(a) = w.upgrade() {
+                    let position = slint::LogicalPosition::new(x, y);
+                    a.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                    a.window().dispatch_event(WindowEvent::PointerExited);
+                }
+            });
+        }
         let w = app.as_weak();
-        ui.on_window_drag(move || {
+        ui.on_window_drag(move |x, y| {
             if let Some(a) = w.upgrade() {
                 a.window().with_winit_window(|ww| ww.drag_window().ok());
+                release_grab(w.clone(), x, y);
             }
         });
         let w = app.as_weak();
-        ui.on_window_resize(move |edge| {
+        ui.on_window_resize(move |edge, x, y| {
             let dir = match edge.as_str() {
                 "n" => ResizeDirection::North,
                 "s" => ResizeDirection::South,
@@ -1218,6 +1535,7 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             if let Some(a) = w.upgrade() {
                 a.window().with_winit_window(|ww| ww.drag_resize_window(dir).ok());
+                release_grab(w.clone(), x, y);
             }
         });
         let w = app.as_weak();
@@ -1275,6 +1593,13 @@ fn main() -> Result<(), slint::PlatformError> {
             chat: vec![],
             toast_timer: Timer::default(),
             weather_seq: 0,
+            nowcast: None,
+            climate: None,
+            climate_loading: None,
+            climate_failed: false,
+            offline: None,
+            widget_query: String::new(),
+            strike: None,
         })
     });
 
@@ -1300,6 +1625,7 @@ fn main() -> Result<(), slint::PlatformError> {
         st(|s| s.s.map_zoom = (z as f64 * 10.0).round() / 10.0);
         save();
         schedule_aqi();
+        draw_lightning();
     });
     mb.on_clicked(|x, y| map_clicked(x as f64, y as f64));
     mb.on_context(|x, y| {
@@ -1420,6 +1746,121 @@ fn main() -> Result<(), slint::PlatformError> {
         sync_prefs();
         represent();
     });
+    // Home screen editing. Positions are among the enabled widgets, in order.
+    p.on_reorder_widget(|from, to| {
+        st(|s| {
+            let mut enabled: Vec<settings::WidgetPref> = s.s.widgets.iter().filter(|w| w.enabled).cloned().collect();
+            let (from, to) = (from as usize, to as usize);
+            if from < enabled.len() && to < enabled.len() {
+                let w = enabled.remove(from);
+                enabled.insert(to, w);
+                let rest: Vec<settings::WidgetPref> = s.s.widgets.iter().filter(|w| !w.enabled).cloned().collect();
+                s.s.widgets = enabled.into_iter().chain(rest).collect();
+            }
+        });
+        save();
+        sync_prefs();
+        represent();
+    });
+    p.on_remove_widget(|id| {
+        st(|s| {
+            if let Some(w) = s.s.widgets.iter_mut().find(|w| w.id == id.as_str()) {
+                w.enabled = false;
+            }
+        });
+        save();
+        sync_prefs();
+        represent();
+    });
+    p.on_add_widget(|id| {
+        // Lands at the end of the home screen.
+        st(|s| {
+            let mut enabled: Vec<settings::WidgetPref> = s.s.widgets.iter().filter(|w| w.enabled).cloned().collect();
+            enabled.push(settings::WidgetPref { id: id.to_string(), enabled: true });
+            let rest: Vec<settings::WidgetPref> = s.s.widgets.iter().filter(|w| !w.enabled && w.id != id.as_str()).cloned().collect();
+            s.s.widgets = enabled.into_iter().chain(rest).collect();
+            s.widget_query.clear();
+        });
+        save();
+        sync_prefs();
+        represent();
+        if let Some(a) = win() {
+            a.global::<Ui>().set_add_widgets_open(false);
+        }
+        toast(format!("Added {}", widget_label(&id)));
+    });
+    p.on_widget_search(|q| {
+        st(|s| s.widget_query = q.to_string());
+        sync_prefs();
+    });
+    p.on_edit_item_geometry(|i, y, h| {
+        EDIT_GEOM.with(|g| {
+            let mut g = g.borrow_mut();
+            let i = i.max(0) as usize;
+            if g.len() <= i {
+                g.resize(i + 1, (0.0, 0.0));
+            }
+            g[i] = (y, h);
+        });
+    });
+    p.on_drag_target(|from, center| {
+        // Swap past a neighbour once the dragged card's center crosses its midpoint.
+        let n = win().map(|a| a.global::<Prefs>().get_home_widgets().row_count()).unwrap_or(0);
+        EDIT_GEOM.with(|g| {
+            let g = g.borrow();
+            let from = from.max(0) as usize;
+            let mut to = from;
+            for i in 0..n.min(g.len()) {
+                if i == from {
+                    continue;
+                }
+                let mid = g[i].0 + g[i].1 / 2.0;
+                if i < from && center < mid {
+                    to = i;
+                    break;
+                }
+                if i > from && center > mid {
+                    to = i;
+                }
+            }
+            to as i32
+        })
+    });
+    // Saved places.
+    p.on_toggle_save_current(|| {
+        let saved = st(|s| {
+            let loc = s.s.location.clone()?;
+            if s.s.saved_locations.iter().any(|x| x.same_as(&loc)) {
+                s.s.saved_locations.retain(|x| !x.same_as(&loc));
+                Some(false)
+            } else {
+                s.s.saved_locations.push(loc);
+                Some(true)
+            }
+        })
+        .flatten();
+        save();
+        sync_prefs();
+        match saved {
+            Some(true) => toast("Saved"),
+            Some(false) => toast("Removed from saved places"),
+            None => {}
+        }
+    });
+    p.on_pick_saved(|i| {
+        if let Some(Some(place)) = st(|s| s.s.saved_locations.get(i as usize).cloned()) {
+            set_location(place);
+        }
+    });
+    p.on_remove_saved(|i| {
+        st(|s| {
+            if (i as usize) < s.s.saved_locations.len() {
+                s.s.saved_locations.remove(i as usize);
+            }
+        });
+        save();
+        sync_prefs();
+    });
     p.on_search(|q| {
         let q = q.to_string();
         st(|s| {
@@ -1535,12 +1976,45 @@ fn main() -> Result<(), slint::PlatformError> {
     } else if settings.dismissed_whats_new != WHATS_NEW_VERSION {
         app.global::<Ui>().set_whats_new_open(true);
     }
+    // Open instantly with the last forecast for this place; the fresh one replaces it.
+    show_cached_weather();
     refresh_weather();
     refresh_alerts();
     refresh_radar();
+    refresh_nowcast();
     load_alert_polygons();
     refresh_models();
-    let timers: Vec<Timer> = vec![Timer::default(), Timer::default(), Timer::default(), Timer::default(), Timer::default()];
+    apply_lightning();
+    let timers: Vec<Timer> = (0..9).map(|_| Timer::default()).collect();
+    timers[5].start(TimerMode::Repeated, Duration::from_secs(300), refresh_nowcast);
+    // Keeps "updated N minutes ago" and the rain chart's "now" current.
+    timers[6].start(TimerMode::Repeated, Duration::from_secs(60), || {
+        let Some(a) = win() else { return };
+        st(|s| present::apply_rain(&a, s.nowcast.as_ref(), &s.s));
+    });
+    // Lightning: redraw as strikes arrive and age; keep the strike dialog's clock ticking.
+    timers[7].start(TimerMode::Repeated, Duration::from_secs(1), || {
+        let Some(a) = win() else { return };
+        if a.window().is_minimized() {
+            return;
+        }
+        let dirty = lightning::take_dirty();
+        let tick = st(|s| s.s.show_lightning).unwrap_or(false);
+        if tick && (dirty || chrono::Utc::now().timestamp() % 5 == 0) {
+            draw_lightning();
+        }
+        if a.global::<Ui>().get_strike_open() {
+            show_strike();
+        }
+    });
+    // Offline: retry every minute instead of waiting for the 10-minute refresh.
+    timers[8].start(TimerMode::Repeated, Duration::from_secs(60), || {
+        if st(|s| s.offline.is_some()).unwrap_or(false) {
+            refresh_weather();
+            refresh_alerts();
+            refresh_nowcast();
+        }
+    });
     // Drives the hero's weather scene at 30 fps. animation-tick() would repaint the
     // whole window (map included) at the display's refresh rate, several times the cost.
     let scene_start = std::time::Instant::now();

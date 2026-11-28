@@ -34,7 +34,39 @@ fn kind(code: i64, is_day: bool) -> (&'static str, f32) {
     }
 }
 
-pub fn info(code: i64, is_day: bool, wind_mph: f64, primary: Rgb, dark: bool) -> SceneInfo {
+/// The season for a setting value: "auto" follows the date and hemisphere; "" for none.
+pub fn resolve_season(setting: &str, lat: f64) -> &'static str {
+    use chrono::Datelike;
+    const SEASONS: [&str; 4] = ["winter", "spring", "summer", "fall"];
+    match setting {
+        "off" => "",
+        "spring" => "spring",
+        "summer" => "summer",
+        "fall" => "fall",
+        "winter" => "winter",
+        _ => {
+            let m0 = chrono::Local::now().month0() as usize; // Dec–Feb = northern winter
+            let mut i = ((m0 + 1) % 12) / 3;
+            if lat < 0.0 {
+                i = (i + 2) % 4; // southern hemisphere: opposite seasons
+            }
+            SEASONS[i]
+        }
+    }
+}
+
+pub fn season_desc(setting: &str) -> &'static str {
+    match setting {
+        "spring" => "Cherry blossom petals drift across the scene.",
+        "summer" => "Warm floating light by day, fireflies at night.",
+        "fall" => "Leaves tumble and drift across the scene.",
+        "winter" => "Glinting icicles and sparkling frost — not snowfall, so it never looks like it’s snowing.",
+        "off" => "Just the weather.",
+        _ => "Follows the season where you are: blossoms in spring, fireflies on summer nights, falling leaves in autumn, frost and icicles in winter.",
+    }
+}
+
+pub fn info(code: i64, is_day: bool, wind_mph: f64, primary: Rgb, dark: bool, season_setting: &str, lat: f64) -> SceneInfo {
     // STORMVIEW_SCENE=<WMO code>[,night] previews a scene regardless of the weather.
     let (code, is_day) = match std::env::var("STORMVIEW_SCENE") {
         Ok(v) => (v.split(',').next().and_then(|c| c.trim().parse().ok()).unwrap_or(code), !v.contains("night")),
@@ -78,5 +110,19 @@ pub fn info(code: i64, is_day: bool, wind_mph: f64, primary: Rgb, dark: bool) ->
         flake: c(cloud_hue, 4.0, if dark { 96.0 } else { 99.0 }),
         star: c(hue(SUN), 8.0, 96.0),
         bolt: c(hue(SUN), 80.0, 88.0),
+        season: resolve_season(season_setting, lat).into(),
+        night,
+        // Seasonal palette: fixed hues harmonized toward the theme, like everything else.
+        petal: c(hue(0xf6a6c1), 40.0, if dark { 82.0 } else { 88.0 }),
+        petal_dark: c(hue(0xf6a6c1), 50.0, if dark { 70.0 } else { 76.0 }),
+        leaf1: c(hue(0xe8590c), 70.0, if dark { 62.0 } else { 58.0 }),
+        leaf2: c(hue(0xc92a2a), 64.0, if dark { 56.0 } else { 50.0 }),
+        leaf3: c(hue(0xf59f00), 72.0, if dark { 72.0 } else { 70.0 }),
+        leaf4: c(hue(0xa0522d), 44.0, if dark { 52.0 } else { 46.0 }),
+        firefly: c(hue(0xd8f36a), 70.0, 90.0),
+        mote: c(hue(0xffb84d), if dark { 40.0 } else { 60.0 }, if dark { 86.0 } else { 74.0 }),
+        ice: c(hue(0xbfe6ff), 18.0, if dark { 86.0 } else { 96.0 }),
+        ice_edge: c(hue(0xbfe6ff), 26.0, if dark { 66.0 } else { 78.0 }),
+        frost: c(hue(0xdff3ff), 12.0, if dark { 94.0 } else { 99.0 }),
     }
 }

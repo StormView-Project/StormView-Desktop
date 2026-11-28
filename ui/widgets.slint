@@ -1,7 +1,7 @@
 import { MaterialPalette, ScrollView, TextField, MenuItem, CircularProgressIndicator } from "@material";
 import { WeatherScene } from "scene.slint";
-import { Prefs, Weather, Semantic, Tint, InfoTile, Ui, AlertItem, HourItem, DayItem, Bar, MonthRow } from "globals.slint";
-import { T, Icon, Shape, WidgetCard, Pill, InfoBlock, Meter, Motion, Select, Btn, PressFx, Feel, HScroll } from "common.slint";
+import { Prefs, Weather, Semantic, Tint, InfoTile, Ui, AlertItem, HourItem, DayItem, Bar, MonthRow, Chart, WidgetRow } from "globals.slint";
+import { T, Icon, Shape, WidgetCard, Pill, InfoBlock, Meter, Motion, Select, Btn, PressFx, Feel, HScroll, ToolButton } from "common.slint";
 
 // ------------------------------------------------------------- hero
 
@@ -114,43 +114,47 @@ component AlertsWidget inherits WidgetCard {
     for a in Weather.alerts: AlertCard { alert: a; }
 }
 
+// ------------------------------------------------------------- precipitation label
+
+// Amount (or, for NWS, the chance) with a drop; always takes its slot so cards line up.
+component PrecipLabel inherits HorizontalLayout {
+    in property <string> text;
+    in property <TextHorizontalAlignment> align: center;
+    alignment: align == TextHorizontalAlignment.center ? LayoutAlignment.center : LayoutAlignment.start;
+    spacing: 1px;
+    height: 16px;
+    if root.text != "": VerticalLayout { alignment: center; Icon { name: "water_drop-fill"; size: 11px; tint: Semantic.rain.color; } }
+    if root.text != "": Text { text: root.text; color: Semantic.rain.color; font-size: 11px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+}
+
 // ------------------------------------------------------------- hourly
 
 component HourlyWidget inherits WidgetCard {
     title: "Hourly";
     icon: "schedule";
     HScroll {
-        height: 176px;
+        height: 136px;
         content-w: row.preferred-width;
         row := HorizontalLayout {
             spacing: 6px;
             for h[i] in Weather.hourly: cell := Rectangle {
                 width: 64px;
-                height: 168px;
+                height: 132px;
                 border-radius: Feel.morph && ta.pressed ? 18px : 32px;
                 background: i == 0 ? MaterialPalette.primary_container : MaterialPalette.surface_container_low;
                 animate border-radius { duration: 300ms; easing: Motion.spring; }
                 property <color> ink: i == 0 ? MaterialPalette.on_primary_container : MaterialPalette.on_surface;
                 VerticalLayout {
-                    padding-top: 10px;
-                    padding-bottom: 10px;
-                    spacing: 6px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 8px;
                     alignment: start;
                     Text { text: h.label; color: cell.ink; font-size: 12px; font-weight: 600; horizontal-alignment: center; }
+                    Text { text: h.temp; color: cell.ink; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
                     HorizontalLayout { alignment: center; Icon { name: h.icon; size: 28px; tint: h.tint.color; } }
-                    Text { text: h.precip; color: Semantic.rain.color; font-size: 11px; font-weight: 600; horizontal-alignment: center; height: 14px; }
-                    Rectangle {
-                        height: 64px;
-                        Text {
-                            y: parent.height - self.height - h.lift * 40px;
-                            width: parent.width;
-                            text: h.temp;
-                            color: cell.ink;
-                            font-size: 16px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                    }
+                    PrecipLabel { text: h.precip; }
                 }
                 ta := PressFx { radius: cell.border-radius; ink: cell.ink; clicked => { Weather.open-hour(h.index); } }
             }
@@ -211,7 +215,7 @@ component DayRow inherits Rectangle {
                 spacing: 6px;
                 T { text: root.day.name; role: "title-small"; width: 52px; }
                 VerticalLayout { alignment: center; Icon { name: root.day.icon; size: 24px; tint: root.day.tint.color; } }
-                Text { text: root.day.pop; width: 36px; color: Semantic.rain.color; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                VerticalLayout { alignment: center; width: 58px; PrecipLabel { text: root.day.pop; align: left; } }
                 T { text: root.day.lo; role: "title-small"; muted: true; width: 34px; horizontal-alignment: right; }
                 Rectangle {
                     horizontal-stretch: 1;
@@ -255,21 +259,23 @@ component DayRow inherits Rectangle {
                 T { text: "Hourly"; role: "label-large"; muted: true; }
                 if root.day.hours.length == 0: T { text: "No hourly data for this day"; role: "body-small"; muted: true; }
                 if root.day.hours.length > 0: HScroll {
-                    height: 104px;
+                    height: 112px;
                     content-w: hrow.preferred-width;
                     hrow := HorizontalLayout {
                         spacing: 4px;
                         for h in root.day.hours: Rectangle {
-                            width: 48px;
+                            width: 52px;
                             border-radius: 24px;
                             background: MaterialPalette.surface_container_highest;
                             VerticalLayout {
                                 padding: 8px;
+                                padding-left: 2px;
+                                padding-right: 2px;
                                 spacing: 4px;
                                 Text { text: h.label; font-size: 11px; color: MaterialPalette.on_surface_variant; horizontal-alignment: center; }
-                                HorizontalLayout { alignment: center; Icon { name: h.icon; size: 20px; tint: h.tint.color; } }
-                                Text { text: h.precip; font-size: 11px; color: Semantic.rain.color; horizontal-alignment: center; }
                                 Text { text: h.temp; font-size: 14px; font-weight: 600; color: MaterialPalette.on_surface; horizontal-alignment: center; }
+                                HorizontalLayout { alignment: center; Icon { name: h.icon; size: 22px; tint: h.tint.color; } }
+                                PrecipLabel { text: h.precip; }
                             }
                         }
                     }
@@ -622,6 +628,494 @@ component MonthWidget inherits WidgetCard {
     }
 }
 
+
+// ------------------------------------------------------------- rain in the next hour
+
+component RainNowWidget inherits WidgetCard {
+    title: "Rain in the Next Hour";
+    icon: "rainy";
+    property <int> picked: -1;
+    if Weather.rain-status == "loading": HorizontalLayout { spacing: 10px; CircularProgressIndicator { indeterminate: true; width: 22px; height: 22px; } T { text: "Checking for rain…"; muted: true; } }
+    if Weather.rain-status == "none": T { text: "Short-term rain data isn’t available right now."; muted: true; wrap: word-wrap; }
+    if Weather.rain-status == "ready": VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 14px;
+                background: Weather.rain-wet ? Semantic.rain.container : MaterialPalette.surface_container_low;
+                Icon { name: Weather.rain-icon; size: 22px; tint: Weather.rain-wet ? Semantic.rain.on-container : MaterialPalette.on_surface_variant; }
+            }
+            T { text: Weather.rain-text; role: "title-medium"; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        chart := Rectangle {
+            height: 96px;
+            // Guides for "heavy" and "moderate", so light rain reads as light.
+            for g in [{ pos: Weather.rain-heavy, label: "Heavy" }, { pos: Weather.rain-moderate, label: "Moderate" }]: Rectangle {
+                y: chart.height * (1 - g.pos);
+                height: 1px;
+                background: MaterialPalette.outline_variant;
+                Text { x: parent.width - self.width; y: -self.height - 1px; text: g.label; font-size: 10px; color: MaterialPalette.on_surface_variant; }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                for b[i] in Weather.rain-bars: Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    background: root.picked == i ? MaterialPalette.on_surface.with-alpha(0.08) : transparent;
+                    Rectangle {
+                        y: parent.height - self.height;
+                        height: parent.height * b.pct;
+                        border-radius: 6px;
+                        background: b.snow ? #7cc6e8 : Semantic.rain.color;
+                        animate height { duration: 500ms; easing: Motion.spring; }
+                    }
+                    PressFx { radius: 8px; clicked => { root.picked = root.picked == i ? -1 : i; } }
+                }
+            }
+        }
+        HorizontalLayout {
+            for l in ["Now", "30 min", "1 hr", "1.5 hr", "2 hr"]: T { text: l; role: "label-small"; muted: true; horizontal-stretch: 1; horizontal-alignment: l == "Now" ? left : l == "2 hr" ? right : center; }
+        }
+        T {
+            text: root.picked >= 0 && root.picked < Weather.rain-bars.length ? Weather.rain-bars[root.picked].detail : Weather.rain-foot;
+            role: "body-small";
+            muted: true;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// ------------------------------------------------------------- graphs
+
+// A small hourly chart: lines share one y-axis; an optional strip of bars under
+// the plot carries a second measure on its own 0–100 scale. Hover for values.
+component ChartView inherits VerticalLayout {
+    in property <Chart> chart;
+    property <length> pad-l: 30px;
+    property <length> pad-r: 10px;
+    property <length> plot-h: 132px;
+    property <length> strip-h: 34px;
+    property <int> hover: -1;
+    spacing: 8px;
+    pure function line-color(i: int) -> color { i == 0 ? MaterialPalette.primary : MaterialPalette.tertiary }
+    if chart.lines.length > 1 || chart.has-strip: HorizontalLayout {
+        spacing: 14px;
+        alignment: start;
+        for l[i] in chart.lines: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout { alignment: center; HorizontalLayout {
+                spacing: 2px;
+                Rectangle { width: l.dashed ? 6px : 14px; height: 3px; border-radius: 1.5px; background: root.line-color(i); }
+                if l.dashed: Rectangle { width: 6px; height: 3px; border-radius: 1.5px; background: root.line-color(i); }
+            } }
+            T { text: l.label; role: "label-medium"; }
+        }
+        if chart.has-strip: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout { alignment: center; Rectangle { width: 8px; height: 10px; border-radius: 2px; background: Semantic.rain.color; } }
+            T { text: chart.strip-label; role: "label-medium"; }
+        }
+    }
+    area := Rectangle {
+        height: root.plot-h + 12px + 8px + (root.chart.has-strip ? root.strip-h + 6px : 0) + 20px + (root.chart.has-arrows ? 26px : 0);
+        property <length> pw: self.width - root.pad-l - root.pad-r;
+        property <length> top: 12px;
+        property <length> strip-top: self.top + root.plot-h + 8px;
+        property <length> axis-top: self.strip-top + (root.chart.has-strip ? root.strip-h + 6px : 0);
+        // grid + y ticks
+        for t in root.chart.yticks: Rectangle {
+            y: area.top + root.plot-h * t.pos;
+            height: 1px;
+            x: root.pad-l;
+            width: area.pw;
+            background: MaterialPalette.outline_variant.with-alpha(0.6);
+            Text { x: -self.width - 6px; y: -self.height / 2; text: t.label; font-size: 11px; color: MaterialPalette.on_surface_variant; }
+        }
+        // lines
+        for l[i] in root.chart.lines: Rectangle {
+            x: root.pad-l;
+            y: area.top;
+            width: area.pw;
+            height: root.plot-h;
+            if l.area != "": Path {
+                width: 100%;
+                height: 100%;
+                viewbox-width: 320;
+                viewbox-height: 132;
+                commands: l.area;
+                fill: root.line-color(i).with-alpha(0.1);
+                stroke-width: 0;
+            }
+            Path {
+                width: 100%;
+                height: 100%;
+                viewbox-width: 320;
+                viewbox-height: 132;
+                commands: l.path;
+                stroke: root.line-color(i);
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                fill: transparent;
+            }
+        }
+        // strip
+        if root.chart.has-strip: Rectangle {
+            x: root.pad-l;
+            y: area.strip-top;
+            width: area.pw;
+            height: root.strip-h;
+            Text { x: -self.width - 6px; y: (parent.height - self.height) / 2; text: root.chart.strip-unit; font-size: 11px; color: MaterialPalette.on_surface_variant; }
+            for p[i] in root.chart.points: Rectangle {
+                property <length> bw: min(10px, max(3px, area.pw / root.chart.points.length - 2px));
+                x: area.pw * p.x - self.bw / 2;
+                width: self.bw;
+                y: parent.height - self.height;
+                height: p.strip > 0 ? max(2px, parent.height * p.strip) : 0;
+                border-radius: 2px;
+                background: Semantic.rain.color;
+                opacity: root.hover < 0 || root.hover == i ? 1 : 0.55;
+            }
+            Rectangle { y: parent.height; height: 1px; background: MaterialPalette.outline_variant.with-alpha(0.6); }
+        }
+        // x axis
+        for t in root.chart.xticks: Text {
+            x: root.pad-l + area.pw * t.pos - self.width / 2;
+            y: area.axis-top;
+            text: t.label;
+            font-size: 11px;
+            color: MaterialPalette.on_surface_variant;
+        }
+        // wind arrows: where the wind is blowing
+        if root.chart.has-arrows: Rectangle {
+            y: area.axis-top + 20px;
+            height: 26px;
+            for p in root.chart.points: Icon {
+                visible: p.arrow >= 0;
+                x: root.pad-l + area.pw * p.x - self.width / 2;
+                y: 3px;
+                name: "arrow_upward";
+                size: 18px;
+                tint: MaterialPalette.on_surface_variant;
+                transform-rotation: p.arrow * 1deg;
+            }
+        }
+        // crosshair
+        if root.hover >= 0 && root.hover < root.chart.points.length: Rectangle {
+            property <length> cx: root.pad-l + area.pw * root.chart.points[root.hover].x;
+            Rectangle { x: parent.cx - 0.5px; y: area.top; width: 1px; height: area.axis-top - area.top; background: MaterialPalette.on_surface_variant; }
+            for y[i] in root.chart.points[root.hover].ys: Rectangle {
+                visible: y >= 0;
+                x: parent.cx - 5px;
+                y: area.top + root.plot-h * y - 5px;
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: root.line-color(i);
+                border-width: 2px;
+                border-color: MaterialPalette.surface_container_highest;
+            }
+            tip := Rectangle {
+                x: parent.cx > area.width / 2 ? parent.cx - self.width - 10px : parent.cx + 10px;
+                y: area.top;
+                width: tipcol.preferred-width + 20px;
+                height: tipcol.preferred-height + 14px;
+                border-radius: 12px;
+                background: MaterialPalette.inverse_surface;
+                tipcol := VerticalLayout {
+                    x: 10px;
+                    y: 7px;
+                    spacing: 2px;
+                    Text { text: root.chart.points[root.hover].time; font-size: 12px; font-weight: 700; color: MaterialPalette.inverse_on_surface; }
+                    for v[i] in root.chart.points[root.hover].values: HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 3px; border-radius: 1.5px; background: root.line-color(i); } }
+                        Text { text: root.chart.lines[i].label; font-size: 12px; color: MaterialPalette.inverse_on_surface; }
+                        Text { text: v; font-size: 12px; font-weight: 700; color: MaterialPalette.inverse_on_surface; }
+                    }
+                    if root.chart.has-strip: HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Semantic.rain.color; } }
+                        Text { text: root.chart.strip-label; font-size: 12px; color: MaterialPalette.inverse_on_surface; }
+                        Text { text: root.chart.points[root.hover].strip-value; font-size: 12px; font-weight: 700; color: MaterialPalette.inverse_on_surface; }
+                    }
+                }
+            }
+        }
+        TouchArea {
+            height: area.axis-top;
+            y: 0;
+            changed mouse-x => {
+                if self.has-hover && root.chart.points.length > 1 {
+                    let f = (self.mouse-x - root.pad-l) / area.pw;
+                    root.hover = clamp(round(f * (root.chart.points.length - 1)), 0, root.chart.points.length - 1);
+                }
+            }
+            changed has-hover => { if !self.has-hover { root.hover = -1; } }
+        }
+    }
+    if chart.footer != "": T { text: chart.footer; role: "label-small"; muted: true; }
+}
+
+component TempGraphWidget inherits WidgetCard {
+    title: "Temperature";
+    icon: "show_chart";
+    T { text: Weather.temp-chart.headline; role: "body-medium"; wrap: word-wrap; }
+    ChartView { chart: Weather.temp-chart; }
+}
+
+component WindGustsWidget inherits WidgetCard {
+    title: "Wind & Gusts";
+    icon: "wind_power";
+    T { text: Weather.wind-chart.headline; role: "body-medium"; wrap: word-wrap; }
+    ChartView { chart: Weather.wind-chart; }
+}
+
+// ------------------------------------------------------------- historical climate
+
+component ClimateWidget inherits WidgetCard {
+    title: "Historical Climate";
+    icon: "history";
+    if Weather.climate-status == "loading": HorizontalLayout { spacing: 10px; CircularProgressIndicator { indeterminate: true; width: 22px; height: 22px; } T { text: "Loading 30+ years of history…"; muted: true; } }
+    if Weather.climate-status == "error": T { text: "Couldn’t load climate history for this location."; muted: true; wrap: word-wrap; }
+    if Weather.climate-status == "none": T { text: "No climate history for today’s date here."; muted: true; wrap: word-wrap; }
+    if Weather.climate-status == "ready": VerticalLayout {
+        spacing: 10px;
+        if Weather.climate-line != "": T { text: Weather.climate-line; role: "title-small"; wrap: word-wrap; }
+        // Record low → record high, with the normal range and today's forecast.
+        Rectangle {
+            height: 18px;
+            Rectangle { y: 5px; height: 8px; border-radius: 4px; background: MaterialPalette.surface_container_low; }
+            Rectangle {
+                x: parent.width * Weather.climate-normal-left;
+                width: parent.width * Weather.climate-normal-width;
+                y: 5px;
+                height: 8px;
+                border-radius: 4px;
+                background: MaterialPalette.primary.with-alpha(0.45);
+            }
+            if Weather.climate-has-today: Rectangle {
+                x: parent.width * Weather.climate-today-left;
+                width: max(4px, parent.width * Weather.climate-today-width);
+                y: 2px;
+                height: 14px;
+                border-radius: 7px;
+                background: MaterialPalette.tertiary;
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            HorizontalLayout { spacing: 6px; VerticalLayout { alignment: center; Rectangle { width: 14px; height: 6px; border-radius: 3px; background: MaterialPalette.primary.with-alpha(0.45); } } T { text: "Normal range"; role: "label-small"; muted: true; } }
+            if Weather.climate-has-today: HorizontalLayout { spacing: 6px; VerticalLayout { alignment: center; Rectangle { width: 14px; height: 6px; border-radius: 3px; background: MaterialPalette.tertiary; } } T { text: "Today’s forecast"; role: "label-small"; muted: true; } }
+        }
+        for r in 2: HorizontalLayout {
+            spacing: 8px;
+            for k in [r * 2, r * 2 + 1]: Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 18px;
+                background: MaterialPalette.surface_container_low;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 2px;
+                    T { text: k < Weather.climate-stats.length ? Weather.climate-stats[k].key : ""; role: "label-medium"; muted: true; }
+                    T { text: k < Weather.climate-stats.length ? Weather.climate-stats[k].value : ""; role: "title-large"; strong: true; }
+                    if k < Weather.climate-years.length && Weather.climate-years[k] != "": T { text: Weather.climate-years[k]; role: "label-small"; muted: true; }
+                }
+            }
+        }
+        T { text: Weather.climate-foot; role: "label-small"; muted: true; wrap: word-wrap; }
+    }
+}
+
+// ------------------------------------------------------------- one widget by id
+
+// Shared by the home page, edit mode and the Add widgets previews.
+export component WidgetById inherits VerticalLayout {
+    in property <string> id;
+    // Nothing to show right now (e.g. no active alerts).
+    out property <bool> empty: (id == "alerts" && Weather.alerts.length == 0) || (id == "hourly" && Weather.hourly.length == 0)
+        || (id == "daily" && Weather.daily.length == 0) || (id == "sunrise" && Weather.sunrise == "") || (id == "aqi" && !Weather.has-aqi)
+        || (id == "windCompass" && !Weather.has-wind) || (id == "feelsLike" && !Weather.has-feels) || (id == "daylight" && !Weather.has-daylight)
+        || (id == "uvIndex" && !Weather.has-uv) || (id == "tempGraph" && !Weather.has-temp-chart) || (id == "windGusts" && !Weather.has-wind-chart);
+    if !root.empty && id == "alerts": AlertsWidget { }
+    if !root.empty && id == "rainNow": RainNowWidget { }
+    if !root.empty && id == "hourly": HourlyWidget { }
+    if !root.empty && id == "tempGraph": TempGraphWidget { }
+    if !root.empty && id == "daily": DailyWidget { }
+    if !root.empty && id == "sunrise": SunWidget { }
+    if !root.empty && id == "details": DetailsWidget { }
+    if !root.empty && id == "aqi": AqiWidget { }
+    if !root.empty && id == "windCompass": WindWidget { }
+    if !root.empty && id == "feelsLike": FeelsWidget { }
+    if !root.empty && id == "precipOutlook": PrecipWidget { }
+    if !root.empty && id == "daylight": DaylightWidget { }
+    if !root.empty && id == "uvIndex": UvWidget { }
+    if !root.empty && id == "moonPhase": MoonWidget { }
+    if !root.empty && id == "outlook": OutlookWidget { }
+    if !root.empty && id == "futureWeather": FutureWidget { }
+    if !root.empty && id == "monthOutlook": MonthWidget { }
+    if !root.empty && id == "windGusts": WindGustsWidget { }
+    if !root.empty && id == "climate": ClimateWidget { }
+}
+
+// ------------------------------------------------------------- edit mode
+
+global EditState {
+    in-out property <length> drag-h;
+    in-out property <length> drag-center;
+    in-out property <length> pointer-abs;
+}
+
+// One section while editing: drag handle, name, remove, and a non-interactive preview.
+// Dragging reports the pointer to Rust, which knows every item's position and picks the slot.
+component EditItem inherits Rectangle {
+    in property <WidgetRow> w;
+    in property <int> index;
+    property <length> gap: 12px;
+    property <length> max-preview: 220px;
+    property <length> press-abs;
+    property <length> press-scroll;
+    property <bool> dragging: Ui.drag-from == root.index;
+    property <length> drag-dy;
+    // Where the dragged item would land.
+    property <int> target: Ui.drag-from >= 0 ? Prefs.drag-target(Ui.drag-from, EditState.drag-center) : -1;
+    // Neighbours slide out of the way while something is dragged past them.
+    property <length> shift: Ui.drag-from < 0 || root.dragging ? 0
+        : Ui.drag-from < root.target && root.index > Ui.drag-from && root.index <= root.target ? -(EditState.drag-h + root.gap)
+        : Ui.drag-from > root.target && root.index >= root.target && root.index < Ui.drag-from ? EditState.drag-h + root.gap
+        : 0;
+    height: col.preferred-height;
+    z: root.dragging ? 10 : 0;
+    init => { Prefs.edit-item-geometry(root.index, root.y, root.height); }
+    changed height => { Prefs.edit-item-geometry(root.index, root.y, root.height); }
+    changed y => { Prefs.edit-item-geometry(root.index, root.y, root.height); }
+
+    function update-drag() {
+        root.drag-dy = EditState.pointer-abs - root.press-abs + (Ui.scroll-top - root.press-scroll);
+        EditState.drag-center = root.y + root.height / 2 + root.drag-dy;
+        // Near the top or bottom of the page, scroll it.
+        let edge = 72px;
+        Ui.autoscroll = EditState.pointer-abs < Ui.view-top + edge ? -(Ui.view-top + edge - EditState.pointer-abs) / 4px
+            : EditState.pointer-abs > Ui.view-bottom - edge ? (EditState.pointer-abs - (Ui.view-bottom - edge)) / 4px : 0;
+    }
+    // Follow the pointer, including while the page auto-scrolls under it.
+    property <length> watch-scroll: Ui.scroll-top;
+    changed watch-scroll => { if root.dragging { root.update-drag(); } }
+
+    card := Rectangle {
+        y: root.dragging ? root.drag-dy : root.shift;
+        height: root.height;
+        animate y { duration: root.dragging ? 0 : 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+        border-radius: 24px;
+        background: MaterialPalette.surface_container;
+        border-width: root.dragging ? 2px : 0;
+        border-color: MaterialPalette.primary;
+        drop-shadow-blur: root.dragging ? 16px : 0;
+        drop-shadow-color: #00000055;
+        col := VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                Rectangle {
+                    width: 40px;
+                    border-radius: 20px;
+                    background: hta.pressed ? MaterialPalette.secondary_container : hta.has-hover ? MaterialPalette.on_surface.with-alpha(0.08) : transparent;
+                    Icon { name: "drag_indicator"; size: 22px; tint: MaterialPalette.on_surface_variant; }
+                    hta := TouchArea {
+                        mouse-cursor: self.pressed ? grabbing : grab;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                root.press-abs = self.absolute-position.y + self.mouse-y;
+                                root.press-scroll = Ui.scroll-top;
+                                root.drag-dy = 0;
+                                EditState.drag-h = root.height;
+                                EditState.drag-center = root.y + root.height / 2;
+                                EditState.pointer-abs = root.press-abs;
+                                Ui.drag-from = root.index;
+                            }
+                            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && root.dragging {
+                                let to = root.target;
+                                Ui.drag-from = -1;
+                                Ui.autoscroll = 0;
+                                root.drag-dy = 0;
+                                if to >= 0 && to != root.index { Prefs.reorder-widget(root.index, to); }
+                            }
+                        }
+                        moved => {
+                            if root.dragging {
+                                EditState.pointer-abs = self.absolute-position.y + self.mouse-y;
+                                root.update-drag();
+                            }
+                        }
+                    }
+                }
+                VerticalLayout { alignment: center; Icon { name: root.w.icon; size: 20px; tint: MaterialPalette.primary; } }
+                T { text: root.w.label; role: "label-large"; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                VerticalLayout { alignment: center; ToolButton { icon: "remove_circle-fill"; size: 36px; clicked => { Prefs.remove-widget(root.w.id); } } }
+            }
+            Rectangle {
+                height: preview.empty ? empty-row.preferred-height : min(root.max-preview, preview.preferred-height);
+                clip: true;
+                border-radius: 20px;
+                preview := WidgetById { id: root.w.id; width: parent.width; y: 0; height: self.preferred-height; }
+                empty-row := HorizontalLayout {
+                    visible: preview.empty;
+                    padding: 12px;
+                    spacing: 10px;
+                    VerticalLayout { alignment: center; Icon { name: root.w.icon; size: 20px; tint: MaterialPalette.on_surface_variant; } }
+                    T { text: "Shows up when there’s something to show (e.g. active alerts)."; role: "body-small"; muted: true; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+                // Only previews that hit the height limit fade out.
+                if !preview.empty && preview.preferred-height > root.max-preview: Rectangle {
+                    y: parent.height - 48px;
+                    height: 48px;
+                    background: @linear-gradient(180deg, MaterialPalette.surface_container.with-alpha(0) 0%, MaterialPalette.surface_container 100%);
+                }
+                // Previews aren't interactive.
+                TouchArea { }
+            }
+        }
+    }
+}
+
+component EditList inherits VerticalLayout {
+    spacing: 12px;
+    Rectangle {
+        border-radius: 20px;
+        background: MaterialPalette.secondary_container;
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+            VerticalLayout { alignment: center; Icon { name: "dashboard_customize-fill"; size: 24px; tint: MaterialPalette.on_secondary_container; } }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: "Editing home screen"; font-size: 14px; font-weight: 700; color: MaterialPalette.on_secondary_container; }
+                Text { text: "Drag the handle to reorder, or remove sections you don’t need."; font-size: 12px; color: MaterialPalette.on_secondary_container; wrap: word-wrap; }
+            }
+        }
+    }
+    // The current conditions stay put.
+    Rectangle {
+        opacity: 0.6;
+        Hero { }
+        TouchArea { }
+    }
+    for w[i] in Prefs.home-widgets: EditItem { w: w; index: i; }
+    if Prefs.home-widgets.length == 0: T { text: "No sections on your home screen yet."; muted: true; horizontal-alignment: center; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: center;
+        padding-top: 4px;
+        padding-bottom: 8px;
+        Btn { kind: "tonal"; text: "Add widgets"; icon: "add"; clicked => { Ui.add-widgets-open = true; } }
+        Btn { text: "Done"; icon: "check"; clicked => { Ui.editing-widgets = false; } }
+    }
+}
+
 // ------------------------------------------------------------- content
 
 export component WeatherContent inherits VerticalLayout {
@@ -669,24 +1163,13 @@ export component WeatherContent inherits VerticalLayout {
                 Text { text: Weather.notice; color: MaterialPalette.on_tertiary_container; wrap: word-wrap; font-size: 13px; horizontal-stretch: 1; }
             }
         }
-        Hero { }
-        for id in Weather.widgets: VerticalLayout {
-            if id == "alerts" && Weather.alerts.length > 0: AlertsWidget { }
-            if id == "hourly" && Weather.hourly.length > 0: HourlyWidget { }
-            if id == "daily" && Weather.daily.length > 0: DailyWidget { }
-            if id == "sunrise" && Weather.sunrise != "": SunWidget { }
-            if id == "details": DetailsWidget { }
-            if id == "aqi" && Weather.has-aqi: AqiWidget { }
-            if id == "windCompass" && Weather.has-wind: WindWidget { }
-            if id == "feelsLike" && Weather.has-feels: FeelsWidget { }
-            if id == "precipOutlook": PrecipWidget { }
-            if id == "daylight" && Weather.has-daylight: DaylightWidget { }
-            if id == "uvIndex" && Weather.has-uv: UvWidget { }
-            if id == "moonPhase": MoonWidget { }
-            if id == "outlook": OutlookWidget { }
-            if id == "futureWeather": FutureWidget { }
-            if id == "monthOutlook": MonthWidget { }
+        if !Ui.editing-widgets: Hero { }
+        if !Ui.editing-widgets: VerticalLayout {
+            spacing: 12px;
+            for id in Weather.widgets: WidgetById { id: id; }
+            HorizontalLayout { alignment: center; Btn { kind: "text"; text: "Edit home screen"; icon: "edit"; clicked => { Ui.editing-widgets = true; } } }
+            T { text: Weather.updated; role: "label-small"; muted: true; horizontal-alignment: center; }
         }
-        T { text: Weather.updated; role: "label-small"; muted: true; horizontal-alignment: center; }
+        if Ui.editing-widgets: EditList { }
     }
 }

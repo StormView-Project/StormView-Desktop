@@ -132,6 +132,57 @@ export struct WidgetRow {
     id: string,
     label: string,
     enabled: bool,
+    icon: string,
+    desc: string,
+}
+
+// ---- new widgets (rain in the next hour, graphs, climate)
+
+export struct RainBar {
+    pct: float,      // 0..1 of the chart height
+    snow: bool,
+    detail: string,  // shown under the chart when this bar is picked
+}
+
+export struct ChartLine {
+    label: string,
+    path: string,    // in a 320 × 132 viewbox
+    area: string,    // closed path for the faint wash under the line ("" for none)
+    dashed: bool,
+}
+
+export struct ChartTick {
+    label: string,
+    pos: float,      // 0..1 along the axis
+}
+
+export struct ChartPoint {
+    x: float,        // 0..1 across the plot
+    ys: [float],     // per line, 0..1 from the top; < 0 when missing
+    time: string,    // tooltip heading
+    values: [string],// per line, for the tooltip
+    strip: float,    // 0..1 height in the strip under the plot
+    strip-value: string,
+    arrow: float,    // wind arrow rotation in degrees; < 0 for none
+}
+
+export struct Chart {
+    headline: string,
+    lines: [ChartLine],
+    yticks: [ChartTick],
+    xticks: [ChartTick],
+    points: [ChartPoint],
+    has-strip: bool,
+    strip-label: string,
+    strip-unit: string,
+    has-arrows: bool,
+    footer: string,
+}
+
+export struct PlaceRow {
+    title: string,
+    subtitle: string,
+    active: bool,
 }
 
 export struct Toggle {
@@ -149,6 +200,7 @@ export struct PlaceItem {
 export struct ChatMsg {
     user: bool,
     text: string,
+    rich: styled-text, // assistant replies: light Markdown (lists, bold)
 }
 
 export struct RadarScheme {
@@ -175,6 +227,12 @@ export global MapBridge {
     in property <float> aqi-y;
     in property <float> aqi-w;
     in property <float> aqi-h;
+    in property <bool> has-lightning;
+    in property <image> lightning-image;
+    in property <float> lightning-x;
+    in property <float> lightning-y;
+    in property <float> lightning-w;
+    in property <float> lightning-h;
     in property <float> radar-opacity: 0.75;
     in property <bool> radar-fade;
     in property <float> radar-progress: -1;
@@ -219,6 +277,20 @@ export struct SceneInfo {
     flake: color,
     star: color,
     bolt: color,
+    // Seasonal touches over the weather: "" | spring | summer | fall | winter.
+    season: string,
+    night: bool,
+    petal: color,
+    petal-dark: color,
+    leaf1: color,
+    leaf2: color,
+    leaf3: color,
+    leaf4: color,
+    firefly: color,
+    mote: color,
+    ice: color,
+    ice-edge: color,
+    frost: color,
 }
 
 export global Semantic {
@@ -330,6 +402,35 @@ export global Weather {
     in property <[Bar]> precip-hours;
     in property <string> dialog-title;
     in property <[AlertItem]> dialog-alerts;
+    // rain in the next hour: loading | none | ready
+    in property <string> rain-status: "loading";
+    in property <string> rain-icon: "umbrella";
+    in property <string> rain-text;
+    in property <bool> rain-wet;
+    in property <[RainBar]> rain-bars;
+    in property <float> rain-heavy;    // guide lines, 0..1 of the chart height
+    in property <float> rain-moderate;
+    in property <string> rain-foot;
+    // graphs
+    in property <Chart> temp-chart;
+    in property <bool> has-temp-chart;
+    in property <Chart> wind-chart;
+    in property <bool> has-wind-chart;
+    // historical climate: loading | error | ready | none
+    in property <string> climate-status: "loading";
+    in property <string> climate-line;
+    in property <float> climate-normal-left;
+    in property <float> climate-normal-width;
+    in property <bool> climate-has-today;
+    in property <float> climate-today-left;
+    in property <float> climate-today-width;
+    in property <[KeyValue]> climate-stats;   // value = big number, key = label
+    in property <[string]> climate-years;     // "in 1998" under the record stats
+    in property <string> climate-foot;
+    // lightning strike details (map click)
+    in property <string> strike-ago;
+    in property <[KeyValue]> strike-rows;
+    in property <string> strike-more;
     callback refresh();
     callback open-hour(int);
     callback open-precip();
@@ -371,7 +472,8 @@ export global Prefs {
     in property <string> contrast;
     in property <string> map-style;
     in property <string> sidebar;
-    in property <bool> compact;
+    in property <string> layout-mode: "auto"; // auto | desktop | mobile
+    in property <bool> sidebar-collapsed;
     in property <bool> weather-scene;
     in property <bool> custom-frame;
     in property <string> weather-api;
@@ -391,6 +493,17 @@ export global Prefs {
     in property <bool> notifications;
     in property <bool> notif-nws;
     in property <bool> notif-aqi;
+    in property <bool> notif-rain;
+    in property <string> scene-season: "auto";
+    in property <string> scene-season-desc;
+    in property <bool> show-satellite;
+    in property <bool> show-lightning;
+    // home screen editing
+    in property <[WidgetRow]> home-widgets; // enabled, in order
+    in property <[WidgetRow]> addable;      // switched off, filtered by the Add widgets search
+    // saved places
+    in property <bool> current-saved;
+    in property <[PlaceRow]> saved-places;
     in property <string> ai-provider;
     in property <string> ai-url;
     in property <string> ai-model;
@@ -410,6 +523,18 @@ export global Prefs {
     callback set-bool(string, bool);
     callback set-num(string, float);
     callback move-widget(int, int);
+    // Home screen editing: move enabled widget `from` to position `to`, remove, add.
+    callback reorder-widget(int, int);
+    callback remove-widget(string);
+    callback add-widget(string);
+    callback widget-search(string);
+    // Drag in edit mode: Rust tracks each item's height to find the drop slot.
+    callback edit-item-geometry(int, length, length);
+    pure callback drag-target(int, length) -> int;
+    // Places
+    callback toggle-save-current();
+    callback pick-saved(int);
+    callback remove-saved(int);
     callback search(string);
     callback pick-place(int);
     callback locate-me();
@@ -424,8 +549,10 @@ export global Ui {
     // Custom Material title bar instead of the OS frame.
     in property <bool> custom-frame;
     in property <bool> maximized;
-    callback window-drag();
-    callback window-resize(string);
+    // Pointer position (window coordinates) is passed so Rust can release
+    // Slint's mouse grab after the compositor takes over the move/resize.
+    callback window-drag(length, length);
+    callback window-resize(string, length, length);
     callback window-minimize();
     callback window-maximize();
     callback window-close();
@@ -441,6 +568,16 @@ export global Ui {
     in-out property <bool> precip-dialog-open;
     in-out property <bool> advisory-confirm-open;
     in-out property <int> compact-tab;
+    in-out property <bool> editing-widgets;
+    in-out property <bool> add-widgets-open;
+    in-out property <bool> places-open;
+    in-out property <bool> strike-open;
+    // Edit-mode drag: the dragged index (-1 none) and the scroll position of the page.
+    in-out property <int> drag-from: -1;
+    in-out property <float> autoscroll;
+    in-out property <length> scroll-top;   // how far the weather page is scrolled
+    in-out property <length> view-top;     // the page's visible area, in window coordinates
+    in-out property <length> view-bottom;
     in property <bool> dark;
     in property <string> toast;
     in property <bool> toast-visible;

@@ -23,7 +23,12 @@ pub fn client() -> Client {
 
 /// GET a URL and decode the JSON body, turning non-2xx responses into a readable error.
 pub async fn get_json<T: DeserializeOwned>(client: &Client, url: &str, accept: Option<&str>) -> Result<T> {
-    let mut req = client.get(url);
+    get_json_timeout(client, url, accept, Duration::from_secs(30)).await
+}
+
+/// `get_json` with its own overall timeout (e.g. longer for big archive downloads).
+pub async fn get_json_timeout<T: DeserializeOwned>(client: &Client, url: &str, accept: Option<&str>, timeout: Duration) -> Result<T> {
+    let mut req = client.get(url).timeout(timeout);
     if let Some(a) = accept {
         req = req.header("Accept", a);
     }

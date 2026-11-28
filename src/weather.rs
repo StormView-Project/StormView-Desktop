@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, FixedOffset, NaiveTime};
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -28,8 +28,8 @@ impl Units {
     }
 }
 
-#[derive(Debug, Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Current {
     pub temp: Option<f64>,
     pub feels_like: Option<f64>,
@@ -52,8 +52,8 @@ pub struct Current {
     pub sunset: Option<i64>,
 }
 
-#[derive(Debug, Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Hour {
     pub time: i64,
     pub temp: Option<f64>,
@@ -65,6 +65,7 @@ pub struct Hour {
     pub wind_speed: Option<f64>,
     pub wind_direction: Option<f64>,
     pub wind_direction_label: Option<String>,
+    pub wind_gusts: Option<f64>,
     pub uv_index: Option<f64>,
     pub visibility: Option<f64>,
     pub humidity: Option<f64>,
@@ -72,8 +73,8 @@ pub struct Hour {
     pub is_day: bool,
 }
 
-#[derive(Debug, Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Day {
     pub date: i64,
     pub temp_max: Option<f64>,
@@ -92,7 +93,7 @@ pub struct Day {
     pub shortwave_radiation: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Alert {
     pub id: String,
@@ -107,21 +108,21 @@ pub struct Alert {
     pub end: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaceName {
     pub name: Option<String>,
     pub state: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeatherData {
     pub current: Current,
     pub hourly: Vec<Hour>,
     pub daily: Vec<Day>,
     pub alerts: Vec<Alert>,
-    pub source: &'static str,
+    pub source: String,
     pub air_quality: Option<Value>,
     pub nws_fallback: bool,
     pub notice: Option<String>,
@@ -204,7 +205,7 @@ pub async fn fetch_open_meteo(client: &Client, lat: f64, lon: f64, units: Units)
     let current = "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,\
 pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,uv_index,dew_point_2m,is_day";
     let hourly = "temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m,\
-wind_direction_10m,is_day,uv_index,precipitation,visibility,relative_humidity_2m,surface_pressure";
+wind_direction_10m,wind_gusts_10m,is_day,uv_index,precipitation,visibility,relative_humidity_2m,surface_pressure";
     let daily = "weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,\
 precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,sunrise,sunset,uv_index_max,\
 shortwave_radiation_sum";
@@ -258,6 +259,7 @@ shortwave_radiation_sum";
                 wind_speed: round(at(hr, "wind_speed_10m", i)),
                 wind_direction: dir,
                 wind_direction_label: dir.map(wind_label),
+                wind_gusts: round(at(hr, "wind_gusts_10m", i)),
                 uv_index: at(hr, "uv_index", i),
                 visibility: visibility(Some(at(hr, "visibility", i).unwrap_or(0.0)), units),
                 humidity: at(hr, "relative_humidity_2m", i),
@@ -296,7 +298,7 @@ shortwave_radiation_sum";
         hourly,
         daily,
         alerts: vec![],
-        source: "openmeteo",
+        source: "openmeteo".into(),
         air_quality: None,
         nws_fallback: false,
         notice: None,
@@ -498,6 +500,7 @@ pub async fn fetch_nws(client: &Client, lat: f64, lon: f64, units: Units) -> Res
                         }),
                         wind_direction: None,
                         wind_direction_label: p["windDirection"].as_str().map(String::from),
+                        wind_gusts: None,
                         uv_index: None,
                         visibility: None,
                         humidity: round(p["relativeHumidity"]["value"].as_f64()),
@@ -549,7 +552,7 @@ pub async fn fetch_nws(client: &Client, lat: f64, lon: f64, units: Units) -> Res
         hourly,
         daily,
         alerts: alerts.unwrap_or_default(),
-        source: "nws",
+        source: "nws".into(),
         air_quality: None,
         nws_fallback: false,
         notice: None,

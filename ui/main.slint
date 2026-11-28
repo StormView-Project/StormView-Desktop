@@ -17,9 +17,11 @@ import "fonts/GoogleSansFlexRounded-Bold.ttf";
 import "fonts/GoogleSansFlexRounded-Light.ttf";
 
 component LocationHeader inherits HorizontalLayout {
+    // Desktop layout: offer to tuck the sidebar away.
+    in property <bool> can-hide;
     padding: 8px;
     padding-left: 6px;
-    spacing: 6px;
+    spacing: 4px;
     height: 60px;
     loc := Rectangle {
         border-radius: Feel.morph && lta.pressed ? 12px : 20px;
@@ -31,17 +33,35 @@ component LocationHeader inherits HorizontalLayout {
             spacing: 6px;
             VerticalLayout { alignment: center; Icon { name: "location_on-fill"; size: 22px; tint: MaterialPalette.primary; } }
             if Weather.has-location: Text { text: Weather.location-name; font-size: 17px; font-weight: 700; color: MaterialPalette.on_surface; vertical-alignment: center; overflow: elide; }
-            if Weather.has-location: Text { text: Weather.location-state; font-size: 14px; color: MaterialPalette.on_surface_variant; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-            if !Weather.has-location: Text { text: "Set your location"; font-size: 16px; font-weight: 600; color: MaterialPalette.primary; vertical-alignment: center; horizontal-stretch: 1; }
+            if Weather.has-location: Text { text: Weather.location-state; font-size: 14px; color: MaterialPalette.on_surface_variant; vertical-alignment: center; overflow: elide; }
+            if Weather.has-location: VerticalLayout { alignment: center; Icon { name: Prefs.saved-places.length > 0 ? "unfold_more" : "expand_more"; size: 20px; tint: MaterialPalette.on_surface_variant; } }
+            if !Weather.has-location: Text { text: "Set your location"; font-size: 16px; font-weight: 600; color: MaterialPalette.primary; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
         }
-        lta := PressFx { radius: loc.border-radius; clicked => { Ui.settings-tab = 0; Ui.settings-open = true; } }
+        lta := PressFx {
+            radius: loc.border-radius;
+            clicked => {
+                if Weather.has-location { Ui.places-open = true; } else { Ui.settings-tab = 0; Ui.settings-open = true; }
+            }
+        }
     }
-    if Weather.has-location && Weather.source != "": VerticalLayout { alignment: center; Pill { text: Weather.source; } }
-    if Weather.has-location: Rectangle {
+    if Weather.has-location && !Ui.editing-widgets: Rectangle {
         width: 44px;
         if Weather.loading: CircularProgressIndicator { indeterminate: true; width: 22px; height: 22px; }
         if !Weather.loading: ToolButton { icon: "refresh"; size: 44px; clicked => { Weather.refresh(); } }
     }
+    if Weather.has-location: VerticalLayout { alignment: center; ToolButton {
+        icon: Ui.editing-widgets ? "check" : "edit";
+        size: 44px;
+        filled: Ui.editing-widgets;
+        selected: Ui.editing-widgets;
+        clicked => { Ui.editing-widgets = !Ui.editing-widgets; }
+    } }
+    if root.can-hide: VerticalLayout { alignment: center; ToolButton {
+        icon: Prefs.sidebar == "right" ? "right_panel_close" : "left_panel_close";
+        size: 44px;
+        clicked => { Prefs.set-bool("sidebarCollapsed", true); }
+    } }
 }
 
 component AlertBanner inherits Rectangle {
@@ -78,6 +98,21 @@ component AlertBanner inherits Rectangle {
 
 component WeatherScroll inherits ScrollView {
     content-height: content.preferred-height;
+    // Edit mode: report the scroll position and the visible area, and scroll while a
+    // section is dragged near the top or bottom edge.
+    changed viewport-y => { Ui.scroll-top = -self.viewport-y; }
+    init => { Ui.scroll-top = -self.viewport-y; Ui.view-top = self.abs-top; Ui.view-bottom = self.abs-top + self.visible-height; }
+    property <length> abs-top: self.absolute-position.y;
+    changed abs-top => { Ui.view-top = self.abs-top; Ui.view-bottom = self.abs-top + self.visible-height; }
+    changed visible-height => { Ui.view-top = self.abs-top; Ui.view-bottom = self.abs-top + self.visible-height; }
+    Timer {
+        interval: 16ms;
+        running: Ui.drag-from >= 0 && Ui.autoscroll != 0;
+        triggered => {
+            let v = clamp(Ui.autoscroll, -18, 18) * 1px;
+            root.viewport-y = clamp(root.viewport-y - v, min(0px, root.visible-height - root.viewport-height), 0px);
+        }
+    }
     content := VerticalLayout {
         width: root.visible-width;
         padding: 12px;
@@ -111,9 +146,14 @@ component Toolbar inherits Rectangle {
             GroupButton { text: "Air"; last: true; selected: Prefs.map-layer == "aqi"; height: 48px; clicked => { Prefs.set-str("mapLayer", "aqi"); } }
         }
         ToolButton {
-            icon: "satellite_alt";
-            selected: Prefs.radar-toggles.length > 4 && Prefs.radar-toggles[4].on;
-            clicked => { Prefs.set-bool("showSatellite", !(Prefs.radar-toggles.length > 4 && Prefs.radar-toggles[4].on)); }
+            icon: Prefs.show-satellite ? "satellite_alt-fill" : "satellite_alt";
+            selected: Prefs.show-satellite;
+            clicked => { Prefs.set-bool("showSatellite", !Prefs.show-satellite); }
+        }
+        ToolButton {
+            icon: Prefs.show-lightning ? "bolt-fill" : "bolt";
+            selected: Prefs.show-lightning;
+            clicked => { Prefs.set-bool("showLightning", !Prefs.show-lightning); }
         }
         if !root.compact: ToolButton {
             icon: "settings-fill";
@@ -122,6 +162,31 @@ component Toolbar inherits Rectangle {
             clicked => { Ui.settings-open = !Ui.settings-open; }
         }
     }
+}
+
+// Desktop, sidebar tucked away: current conditions at a glance, and the way back.
+component SidebarPill inherits Rectangle {
+    height: 64px;
+    width: prow.preferred-width;
+    border-radius: Feel.morph && pfx.pressed ? 20px : 32px;
+    animate border-radius { duration: 250ms; easing: Motion.spring; }
+    background: MaterialPalette.surface_container_high;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000040;
+    drop-shadow-offset-y: 3px;
+    prow := HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        spacing: 12px;
+        if Weather.has-data: Text { text: Weather.temp + "°"; font-size: 28px; font-weight: 500; color: MaterialPalette.on_surface; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            T { text: Weather.has-location ? Weather.location-name : "Weather"; role: "title-small"; strong: true; }
+            if Weather.has-data: T { text: Weather.condition; role: "label-small"; muted: true; }
+        }
+        VerticalLayout { alignment: center; Icon { name: Prefs.sidebar == "right" ? "right_panel_open" : "left_panel_open"; size: 22px; tint: MaterialPalette.on_surface_variant; } }
+    }
+    pfx := PressFx { radius: root.border-radius; clicked => { Prefs.set-bool("sidebarCollapsed", false); } }
 }
 
 component ZoomButtons inherits Rectangle {
@@ -170,40 +235,58 @@ component AqiLegend inherits Rectangle {
 // Material You title bar, used when "Custom window frame" is on (the OS frame is
 // turned off). Drag it to move, double-click to maximize.
 
+// ChromeOS / Material caption button: a quiet circle that shows an M3 state
+// layer on hover and morphs toward a rounded square on press. Close gets a soft
+// error tint instead of the stark Windows-style red block.
 component WinButton inherits Rectangle {
     in property <string> icon;
     in property <bool> danger;
     callback clicked();
-    width: 44px;
-    height: 30px;
-    border-radius: Feel.morph && fx.pressed ? 8px : 15px;
+    width: 32px;
+    height: 32px;
+    border-radius: Feel.morph && fx.pressed ? 10px : 16px;
     animate border-radius { duration: 250ms; easing: Motion.spring; }
-    background: root.danger && fx.has-hover ? MaterialPalette.error : transparent;
+    background: root.danger && fx.has-hover ? MaterialPalette.error_container : transparent;
     animate background { duration: 150ms; }
     Icon {
         name: root.icon;
-        size: 18px;
-        tint: root.danger && fx.has-hover ? MaterialPalette.on_error : MaterialPalette.on_surface_variant;
+        size: 20px;
+        tint: root.danger && fx.has-hover ? MaterialPalette.on_error_container : MaterialPalette.on_surface_variant;
     }
     fx := PressFx {
         radius: root.border-radius;
-        ink: root.danger ? MaterialPalette.on_error : MaterialPalette.on_surface;
+        ink: root.danger ? MaterialPalette.on_error_container : MaterialPalette.on_surface;
         clicked => { root.clicked(); }
     }
 }
 
 component TitleBar inherits Rectangle {
     background: MaterialPalette.surface_container;
-    // Drag area first, so the buttons sit on top of it.
+    // Drag area first, so the buttons sit on top of it. The move starts only once
+    // the pointer travels a few pixels, so clicks and double-clicks still land.
     TouchArea {
+        property <bool> armed;
+        property <length> px;
+        property <length> py;
         pointer-event(e) => {
-            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { Ui.window-drag(); }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.armed = true;
+                self.px = self.mouse-x;
+                self.py = self.mouse-y;
+            }
+            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { self.armed = false; }
+        }
+        moved => {
+            if self.armed && abs(self.mouse-x - self.px) + abs(self.mouse-y - self.py) > 4px {
+                self.armed = false;
+                Ui.window-drag(self.mouse-x, self.mouse-y);
+            }
         }
         double-clicked => { Ui.window-maximize(); }
     }
     HorizontalLayout {
         padding-left: 14px;
-        padding-right: 6px;
+        padding-right: 8px;
         spacing: 10px;
         VerticalLayout { alignment: center; Image { source: @image-url("app-icon.png"); width: 20px; height: 20px; } }
         Text { text: "StormView"; font-size: 14px; font-weight: 700; color: MaterialPalette.on_surface; vertical-alignment: center; }
@@ -216,10 +299,10 @@ component TitleBar inherits Rectangle {
         }
         Rectangle { horizontal-stretch: 1; }
         VerticalLayout { alignment: center; HorizontalLayout {
-            spacing: 2px;
-            WinButton { icon: "remove"; clicked => { Ui.window-minimize(); } }
-            WinButton { icon: Ui.maximized ? "filter_none" : "crop_square"; clicked => { Ui.window-maximize(); } }
-            WinButton { icon: "close"; danger: true; clicked => { Ui.window-close(); } }
+            spacing: 4px;
+            WinButton { icon: "win_minimize"; clicked => { Ui.window-minimize(); } }
+            WinButton { icon: Ui.maximized ? "win_restore" : "win_maximize"; clicked => { Ui.window-maximize(); } }
+            WinButton { icon: "win_close"; danger: true; clicked => { Ui.window-close(); } }
         } }
     }
 }
@@ -228,27 +311,30 @@ component TitleBar inherits Rectangle {
 component ResizeEdges inherits Rectangle {
     property <length> e: 6px;
     property <length> c: 14px;
-    TouchArea { x: root.c; y: 0; width: root.width - 2 * root.c; height: root.e; mouse-cursor: ns-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("n"); } } }
-    TouchArea { x: root.c; y: root.height - root.e; width: root.width - 2 * root.c; height: root.e; mouse-cursor: ns-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("s"); } } }
-    TouchArea { x: 0; y: root.c; width: root.e; height: root.height - 2 * root.c; mouse-cursor: ew-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("w"); } } }
-    TouchArea { x: root.width - root.e; y: root.c; width: root.e; height: root.height - 2 * root.c; mouse-cursor: ew-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("e"); } } }
-    TouchArea { x: 0; y: 0; width: root.c; height: root.c; mouse-cursor: nwse-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("nw"); } } }
-    TouchArea { x: root.width - root.c; y: root.height - root.c; width: root.c; height: root.c; mouse-cursor: nwse-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("se"); } } }
-    TouchArea { x: root.width - root.c; y: 0; width: root.c; height: root.c; mouse-cursor: nesw-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("ne"); } } }
-    TouchArea { x: 0; y: root.height - root.c; width: root.c; height: root.c; mouse-cursor: nesw-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("sw"); } } }
+    TouchArea { x: root.c; y: 0; width: root.width - 2 * root.c; height: root.e; mouse-cursor: ns-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("n", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: root.c; y: root.height - root.e; width: root.width - 2 * root.c; height: root.e; mouse-cursor: ns-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("s", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: 0; y: root.c; width: root.e; height: root.height - 2 * root.c; mouse-cursor: ew-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("w", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: root.width - root.e; y: root.c; width: root.e; height: root.height - 2 * root.c; mouse-cursor: ew-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("e", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: 0; y: 0; width: root.c; height: root.c; mouse-cursor: nwse-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("nw", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: root.width - root.c; y: root.height - root.c; width: root.c; height: root.c; mouse-cursor: nwse-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("se", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: root.width - root.c; y: 0; width: root.c; height: root.c; mouse-cursor: nesw-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("ne", self.x + self.mouse-x, self.y + self.mouse-y); } } }
+    TouchArea { x: 0; y: root.height - root.c; width: root.c; height: root.c; mouse-cursor: nesw-resize; pointer-event(ev) => { if ev.kind == PointerEventKind.down { Ui.window-resize("sw", self.x + self.mouse-x, self.y + self.mouse-y); } } }
 }
 
 // Everything below the title bar.
 component Body inherits Rectangle {
-    property <bool> compact: Prefs.compact && self.width < 760px;
+    property <bool> compact: Prefs.layout-mode == "mobile" || (Prefs.layout-mode == "auto" && self.width < 760px);
     property <bool> left: Prefs.sidebar != "right";
     property <length> side-w: self.width < 1100px ? 360px : 400px;
     property <length> gap: 12px;
+    // Desktop layout with the sidebar tucked away: the map gets the full width.
+    property <bool> collapsed: !self.compact && Prefs.sidebar-collapsed;
+    property <length> side-space: self.collapsed ? 0 : self.side-w + 2 * self.gap;
 
     MapView { }
 
     // ------------------------------------------------------------ desktop layout
-    if !root.compact: Rectangle {
+    if !root.compact && !root.collapsed: Rectangle {
         x: root.left ? root.gap : root.width - root.side-w - root.gap;
         y: root.gap;
         width: root.side-w;
@@ -261,10 +347,14 @@ component Body inherits Rectangle {
         clip: true;
         TouchArea { }
         VerticalLayout {
-            LocationHeader { }
+            LocationHeader { can-hide: true; }
             HorizontalLayout { padding-left: 12px; padding-right: 12px; padding-bottom: Weather.alerts.length > 0 ? 8px : 0; AlertBanner { } }
             WeatherScroll { vertical-stretch: 1; }
         }
+    }
+    if root.collapsed: SidebarPill {
+        x: root.left ? root.gap : root.width - self.width - root.gap;
+        y: root.gap;
     }
 
     if !root.compact: Toolbar {
@@ -279,8 +369,8 @@ component Body inherits Rectangle {
     }
 
     if !root.compact: Rectangle {
-        property <length> l: root.left ? root.side-w + 2 * root.gap : 96px;
-        property <length> r: root.left ? 96px : root.side-w + 2 * root.gap;
+        property <length> l: root.left ? max(96px, root.side-space) : 96px;
+        property <length> r: root.left ? 96px : max(96px, root.side-space);
         x: self.l + max(0, (root.width - self.l - self.r - self.width) / 2);
         width: min(680px, root.width - self.l - self.r);
         y: root.height - self.height - root.gap;
@@ -450,7 +540,8 @@ component Body inherits Rectangle {
                                 padding-left: 14px;
                                 padding-right: 14px;
                                 if m.text == "": CircularProgressIndicator { indeterminate: true; width: 20px; height: 20px; }
-                                if m.text != "": Text { text: m.text; wrap: word-wrap; font-size: 14px; color: m.user ? MaterialPalette.on_primary : MaterialPalette.on_surface; }
+                                if m.text != "" && m.user: Text { text: m.text; wrap: word-wrap; font-size: 14px; color: MaterialPalette.on_primary; }
+                                if m.text != "" && !m.user: StyledText { text: m.rich; default-font-size: 14px; default-color: MaterialPalette.on_surface; link-color: MaterialPalette.primary; }
                             }
                         }
                     }
@@ -542,7 +633,10 @@ export component AppWindow inherits MaterialWindow {
             if e.text == "-" { MapBridge.zoom(-1, -1, -1); return accept; }
             if e.text == Key.LeftArrow { Radar.seek(max(0, Radar.index - 1)); return accept; }
             if e.text == Key.RightArrow { Radar.seek(min(Radar.count - 1, Radar.index + 1)); return accept; }
-            if e.text == Key.Escape { Ui.settings-open = false; Ui.assistant-open = false; return accept; }
+            if e.text == Key.Escape && (Ui.add-widgets-open || Ui.places-open || Ui.strike-open) { Ui.add-widgets-open = false; Ui.places-open = false; Ui.strike-open = false; return accept; }
+            if e.text == Key.Escape && (Ui.settings-open || Ui.assistant-open) { Ui.settings-open = false; Ui.assistant-open = false; return accept; }
+            if e.text == Key.Escape && Ui.editing-widgets { Ui.editing-widgets = false; return accept; }
+            if e.text == "[" { Prefs.set-bool("sidebarCollapsed", !Prefs.sidebar-collapsed); return accept; }
             reject
         }
     }

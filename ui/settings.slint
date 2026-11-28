@@ -257,6 +257,17 @@ component DisplayTab inherits VerticalLayout {
     Group {
         title: "Layout";
         Stack {
+            label: "Layout";
+            sub: Prefs.layout-mode == "desktop" ? "Always the full map with the weather sidebar, even in a narrow window."
+                : Prefs.layout-mode == "mobile" ? "Always the scrollable weather page with a bottom navigation bar, even in a big window."
+                : "Mobile layout in narrow windows, desktop layout (map + sidebar) otherwise.";
+            Seg {
+                items: [{ text: "Auto", icon: "devices" }, { text: "Desktop", icon: "desktop_windows" }, { text: "Mobile", icon: "smartphone" }];
+                current-index: Prefs.layout-mode == "desktop" ? 1 : Prefs.layout-mode == "mobile" ? 2 : 0;
+                index-changed(i) => { Prefs.set-str("layoutMode", i == 1 ? "desktop" : i == 2 ? "mobile" : "auto"); }
+            }
+        }
+        if Prefs.layout-mode != "mobile": Stack {
             label: "Sidebar position";
             Seg {
                 items: [{ text: "Left" }, { text: "Right" }];
@@ -264,23 +275,43 @@ component DisplayTab inherits VerticalLayout {
                 index-changed(i) => { Prefs.set-str("sidebar", i == 1 ? "right" : "left"); }
             }
         }
-        ToggleRow {
-            label: "Compact layout";
-            sub: "In narrow windows, use a scrollable weather page with a navigation bar instead of the map + sidebar.";
-            on: Prefs.compact;
-            toggled(v) => { Prefs.set-bool("compact", v); }
-        }
-        ToggleRow {
-            label: "Animated weather scene";
-            sub: "Show the current conditions as a gentle animation behind the temperature — sun, drifting clouds, rain, snow, fog and lightning.";
-            on: Prefs.weather-scene;
-            toggled(v) => { Prefs.set-bool("weatherScene", v); }
+        if Prefs.layout-mode != "mobile": ToggleRow {
+            label: "Hide sidebar";
+            sub: "Tuck the sidebar away for a full-width map. You can also use the button in its header, or press [.";
+            on: Prefs.sidebar-collapsed;
+            toggled(v) => { Prefs.set-bool("sidebarCollapsed", v); }
         }
         ToggleRow {
             label: "Custom window frame";
             sub: "Use a Material You title bar instead of your system's window frame. Turn this off if moving, resizing or snapping the window misbehaves.";
             on: Prefs.custom-frame;
             toggled(v) => { Prefs.set-bool("customFrame", v); }
+        }
+    }
+    Group {
+        title: "Weather scene";
+        ToggleRow {
+            label: "Animated weather scene";
+            sub: "Show the current conditions as a gentle animation behind the temperature — sun, drifting clouds, rain, snow, fog and lightning.";
+            on: Prefs.weather-scene;
+            toggled(v) => { Prefs.set-bool("weatherScene", v); }
+        }
+        if Prefs.weather-scene: VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 8px;
+            Select {
+                label: "Seasonal touches";
+                items: [
+                    { text: "Automatic", enabled: true }, { text: "Spring", enabled: true }, { text: "Summer", enabled: true },
+                    { text: "Fall", enabled: true }, { text: "Winter", enabled: true }, { text: "Off", enabled: true },
+                ];
+                property <[string]> ids: ["auto", "spring", "summer", "fall", "winter", "off"];
+                current-index: Prefs.scene-season == "spring" ? 1 : Prefs.scene-season == "summer" ? 2 : Prefs.scene-season == "fall" ? 3
+                    : Prefs.scene-season == "winter" ? 4 : Prefs.scene-season == "off" ? 5 : 0;
+                selected(i) => { Prefs.set-str("sceneSeason", self.ids[i]); }
+            }
+            T { text: Prefs.scene-season-desc; role: "body-small"; muted: true; wrap: word-wrap; }
         }
     }
 }
@@ -462,6 +493,7 @@ component AlertsTab inherits VerticalLayout {
         ToggleRow { label: "Alert notifications"; on: Prefs.notifications; toggled(v) => { Prefs.set-bool("notifications", v); } }
         if Prefs.notifications: ToggleRow { label: "NWS weather alerts"; sub: "Tornado, severe thunderstorm, flood warnings & more"; on: Prefs.notif-nws; toggled(v) => { Prefs.set-bool("notifNws", v); } }
         if Prefs.notifications: ToggleRow { label: "Air quality alerts"; sub: "When AQI reaches Unhealthy (200+)"; on: Prefs.notif-aqi; toggled(v) => { Prefs.set-bool("notifAqi", v); } }
+        if Prefs.notifications: ToggleRow { label: "Rain starting soon"; sub: "A heads-up when rain or snow is about to start in the next 45 minutes"; on: Prefs.notif-rain; toggled(v) => { Prefs.set-bool("notifRain", v); } }
         if Prefs.notifications: HorizontalLayout { padding-bottom: 8px; Btn { kind: "tonal"; text: "Send a test notification"; icon: "notifications"; clicked => { Prefs.test-notification(); } } }
     }
     Group {
@@ -470,7 +502,7 @@ component AlertsTab inherits VerticalLayout {
             padding-top: 8px;
             padding-bottom: 8px;
             spacing: 4px;
-            for line in ["Tornado Warnings & Watches", "Severe Thunderstorm Warnings", "Flash Flood Warnings", "Winter Storm Warnings & Advisories", "All other active NWS alerts for your area"]: T { text: "•  " + line; }
+            for line in ["Tornado Warnings & Watches", "Severe Thunderstorm Warnings", "Flash Flood Warnings", "Winter Storm Warnings & Advisories", "All other active NWS alerts for your area", "Rain or snow starting within 45 minutes (worldwide)"]: T { text: "•  " + line; }
             T { text: "US coverage only — powered by the National Weather Service. Alerts are checked every 90 seconds."; role: "body-small"; muted: true; wrap: word-wrap; }
         }
     }

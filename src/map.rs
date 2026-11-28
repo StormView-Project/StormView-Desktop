@@ -358,6 +358,7 @@ pub struct Engine {
     models: [Rc<VecModel<MapTile>>; 4],
     pub location: Option<(f64, f64)>,
     pub aqi_image: Option<(Image, f64, f64, f64, f64)>, // world-norm bounds x0,y0,x1,y1
+    pub lightning_image: Option<(Image, f64, f64, f64, f64)>, // same, for the strike layer
     zoom_target: Option<(f64, f64, f64)>, // target zoom, focus sx, sy
     anim: Option<slint::Timer>,
     dirty_timer: Option<slint::Timer>,
@@ -413,6 +414,7 @@ impl Engine {
             models,
             location: None,
             aqi_image: None,
+            lightning_image: None,
             zoom_target: None,
             anim: None,
             dirty_timer: None,
@@ -555,6 +557,16 @@ impl Engine {
             b.set_has_aqi(true);
         } else {
             b.set_has_aqi(false);
+        }
+        if let Some((img, x0, y0, x1, y1)) = &self.lightning_image {
+            b.set_lightning_image(img.clone());
+            b.set_lightning_x((x0 * s - ax) as f32);
+            b.set_lightning_y((y0 * s - ay) as f32);
+            b.set_lightning_w(((x1 - x0) * s) as f32);
+            b.set_lightning_h(((y1 - y0) * s) as f32);
+            b.set_has_lightning(true);
+        } else {
+            b.set_has_lightning(false);
         }
     }
 
@@ -887,6 +899,91 @@ impl Engine {
             .as_ref()
             .map(|d| d.shapes.iter().rev().filter(|s| point_in_shape(s, x, y)).map(|s| s.props.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Draw the strikes in view into one viewport-sized image anchored to the map,
+    /// so it pans with the tiles; redrawn as strikes arrive and age.
+    pub fn set_lightning(&mut self, strikes: Option<&[crate::lightning::Strike]>) {
+        let Some(strikes) = strikes else {
+            self.lightning_image = None;
+            self.apply_offset();
+            return;
+        };
+        let (w, h) = (self.w.round().max(1.0) as u32, self.h.round().max(1.0) as u32);
+        let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return };
+        let (x0, y0) = self.screen_to_norm(0.0, 0.0);
+        let (x1, y1) = self.screen_to_norm(self.w, self.h);
+        let s = self.scale();
+        // Radius by zoom: 2.5 px at z3, 4 at z7, 6 at z11.
+        let z = self.zoom;
+        let r = if z <= 3.0 { 2.5 } else if z <= 7.0 { 2.5 + (z - 3.0) / 4.0 * 1.5 } else { (4.0 + (z - 7.0) / 4.0 * 2.0).min(6.0) } as f32;
+        let now = chrono::Utc::now().timestamp_millis();
+        // Age in minutes → color: white, then yellow, amber, orange-red.
+        let stops: [(f32, [f32; 3]); 4] = [(0.0, [255.0, 255.0, 255.0]), (1.0, [255.0, 242.0, 122.0]), (5.0, [255.0, 176.0, 0.0]), (15.0, [255.0, 90.0, 31.0])];
+        let color_at = |age: f32| {
+            let mut c = stops[3].1;
+            for k in 0..3 {
+                let ((a0, c0), (a1, c1)) = (stops[k], stops[k + 1]);
+                if age <= a1 {
+                    let t = ((age - a0) / (a1 - a0)).clamp(0.0, 1.0);
+                    c = [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t];
+                    break;
+                }
+            }
+            c
+        };
+        let mut fill = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        let mut ring = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        let stroke = tiny_skia::Stroke { width: 1.0, ..Default::default() };
+        // Oldest first, so fresh strikes land on top.
+        for st in strikes {
+            let (nx, ny) = (lon_to_x(st.lon), lat_to_y(st.lat));
+            // The map wraps horizontally; pick the copy nearest the view.
+            let nx = nx + ((x0 + x1) / 2.0 - nx).round();
+            let (px, py) = (((nx - x0) * s) as f32, ((ny - y0) * s) as f32);
+            if px < -10.0 || py < -10.0 || px > w as f32 + 10.0 || py > h as f32 + 10.0 {
+                continue;
+            }
+            let age = ((now - st.time).max(0) as f32 / 60_000.0).min(15.0);
+            let [cr, cg, cb] = color_at(age);
+            let alpha = 1.0 - age / 15.0 * 0.75;
+            fill.set_color_rgba8(cr as u8, cg as u8, cb as u8, (alpha * 255.0) as u8);
+            ring.set_color_rgba8(0, 0, 0, ((0.6 - age / 15.0 * 0.45) * 255.0) as u8);
+            if let Some(path) = tiny_skia::PathBuilder::from_circle(px, py, r) {
+                pm.fill_path(&path, &fill, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+                pm.stroke_path(&path, &ring, &stroke, tiny_skia::Transform::identity(), None);
+            }
+        }
+        // tiny-skia is premultiplied; Slint wants straight alpha.
+        let mut rgba = pm.take();
+        for px in rgba.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a > 0 && a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        let img = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h));
+        self.lightning_image = Some((img, x0, y0, x1, y1));
+        self.apply_offset();
+    }
+
+    /// Strikes within `radius` px of a screen point, nearest first (newest among equals).
+    pub fn strikes_near(&self, sx: f64, sy: f64, radius: f64, strikes: &[crate::lightning::Strike]) -> Vec<crate::lightning::Strike> {
+        let (cx, cy) = self.screen_to_norm(sx, sy);
+        let s = self.scale();
+        let mut hits: Vec<(f64, crate::lightning::Strike)> = strikes
+            .iter()
+            .filter_map(|st| {
+                let nx = lon_to_x(st.lon);
+                let nx = nx + (cx - nx).round();
+                let d = (((nx - cx) * s).powi(2) + ((lat_to_y(st.lat) - cy) * s).powi(2)).sqrt();
+                (d <= radius).then_some((d, *st))
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.time.cmp(&a.1.time)));
+        hits.into_iter().map(|h| h.1).collect()
     }
 
     pub fn set_aqi(&mut self, img: Option<(Image, f64, f64, f64, f64)>) {

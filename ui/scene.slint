@@ -234,4 +234,170 @@ export component WeatherScene inherits Rectangle {
         opacity: root.flash ? 0.18 : 0;
         animate opacity { duration: 60ms; }
     }
+
+    // ================================================================ seasons
+    // Subtle on purpose: it's decoration, layered over the weather.
+    property <float> W: root.width / 1px;
+    property <float> H: root.height / 1px;
+    property <string> season: s.season;
+
+    // Spring: cherry blossom petals flutter down and across with the wind.
+    if season == "spring": Rectangle {
+        for i in 14: Rectangle {
+            property <float> u: root.hash(i + 11.3);
+            property <float> v: root.hash(i + 4.9);
+            property <float> q: mod(root.t / (9 + 6 * self.v) + self.u, 1);
+            // Kept to the right of the temperature so the numbers are never covered.
+            x: (root.W * 0.42 + mod(self.u * root.W * 0.7 + self.q * root.W * (0.2 + root.s.wind * 0.3) + 14 * sin(root.t * (50deg + 30deg * self.v) + i * 40deg), root.W * 0.6 + 20) - 10 - 4.5) * 1px;
+            y: (-12 + self.q * (root.H + 24) - 2.6) * 1px;
+            width: 9px;
+            height: 5.2px;
+            border-radius: 2.6px;
+            background: mod(i, 3) == 0 ? root.s.petal-dark : root.s.petal;
+            opacity: 0.85 * root.fade(self.q);
+            transform-rotation: root.t * (60deg + 80deg * self.v) + i * 47deg;
+            transform-scale-x: max(0.08, abs(cos(root.t * (120deg + 90deg * self.u) + i * 30deg))) * 100%;
+        }
+    }
+
+    // Summer nights: fireflies wander and pulse.
+    if season == "summer" && s.night: Rectangle {
+        for i in 12: Rectangle {
+            property <float> u: root.hash(i + 2.2);
+            property <float> v: root.hash(i + 8.8);
+            property <float> g: pow(max(0, sin(root.t * (70deg + 50deg * self.u) + i * 77deg)), 2);
+            x: (root.W * (0.45 + 0.5 * self.u) + 22 * sin(root.t * (9deg + 7deg * self.v) + i * 60deg) + 10 * sin(root.t * 23deg + i * 13deg) - 22) * 1px;
+            y: (root.H * (0.35 + 0.55 * self.v) + 14 * sin(root.t * (11deg + 6deg * self.u) + i * 90deg) - 22) * 1px;
+            width: 44px;
+            height: 44px;
+            opacity: self.g;
+            Rectangle { background: @radial-gradient(circle, root.s.firefly.with-alpha(0.55) 0%, root.s.firefly.with-alpha(0) 100%); }
+            Rectangle { x: 20.2px; y: 20.2px; width: 3.6px; height: 3.6px; border-radius: 1.8px; background: root.s.firefly; }
+        }
+    }
+
+    // Summer days: warm motes of light drift slowly upward.
+    if season == "summer" && !s.night: Rectangle {
+        for i in 14: Rectangle {
+            property <float> u: root.hash(i + 6.1);
+            property <float> v: root.hash(i + 1.4);
+            property <float> q: mod(root.t / (14 + 8 * self.v) + self.u, 1);
+            x: (root.W * (0.45 + 0.52 * self.u) + 10 * sin(root.t * 15deg + i * 50deg) - 14) * 1px;
+            y: (root.H * (1.05 - self.q * 1.1) - 14) * 1px;
+            width: 28px;
+            height: 28px;
+            opacity: 0.85 * root.fade(self.q) * (0.6 + 0.4 * sin(root.t * 40deg + i * 30deg));
+            background: @radial-gradient(circle, root.s.mote 0%, root.s.mote.with-alpha(0.6) 35%, root.s.mote.with-alpha(0) 100%);
+        }
+    }
+
+    // Fall: leaves tumble down, swaying side to side.
+    if season == "fall": Rectangle {
+        for i in 10: Path {
+            property <float> u: root.hash(i + 3.7);
+            property <float> v: root.hash(i + 9.4);
+            property <float> q: mod(root.t / (10 + 7 * self.v) + self.u, 1);
+            property <float> size: 0.75 + 0.5 * self.v;
+            x: (root.W * 0.42 + mod(root.W * 0.6 * self.u + self.q * root.W * root.s.wind * 0.3 + 26 * sin(root.t * (28deg + 20deg * self.v) + i * 70deg), root.W * 0.6 + 20) - 10 - 10) * 1px;
+            y: (-16 + self.q * (root.H + 32) - 12) * 1px;
+            width: 20px;
+            height: 24px;
+            viewbox-x: -10;
+            viewbox-y: -10;
+            viewbox-width: 20;
+            viewbox-height: 24;
+            commands: "M 0 -10 C 7 -6 8 4 0 10 C -8 4 -7 -6 0 -10 Z M 0 10 L 0 14";
+            fill: mod(i, 4) == 0 ? root.s.leaf1 : mod(i, 4) == 1 ? root.s.leaf2 : mod(i, 4) == 2 ? root.s.leaf3 : root.s.leaf4;
+            stroke: mod(i, 4) == 0 ? root.s.leaf4 : mod(i, 4) == 1 ? root.s.leaf1 : mod(i, 4) == 2 ? root.s.leaf2 : root.s.leaf3;
+            stroke-width: 1px;
+            opacity: 0.9 * root.fade(self.q);
+            transform-rotation: 40deg * sin(root.t * (40deg + 30deg * self.u) + i * 50deg) + i * 37deg;
+            transform-scale-x: self.size * max(0.08, abs(cos(root.t * (80deg + 60deg * self.v) + i * 25deg))) * 100%;
+            transform-scale-y: self.size * 100%;
+        }
+    }
+
+    // Winter: frosted corners, icicles with glints and drips, twinkling frost —
+    // winter without implying snowfall.
+    if season == "winter": Rectangle {
+        property <float> r1: min(root.W, root.H) * 0.9;
+        property <float> r2: min(root.W, root.H) * 0.8;
+        Rectangle {
+            x: -parent.r1 * 1px;
+            y: -parent.r1 * 1px;
+            width: parent.r1 * 2px;
+            height: self.width;
+            background: @radial-gradient(circle, root.s.frost.with-alpha(0.32) 0%, root.s.frost.with-alpha(0.08) 60%, root.s.frost.with-alpha(0) 100%);
+        }
+        Rectangle {
+            x: (root.W - parent.r2) * 1px;
+            y: (root.H - parent.r2) * 1px;
+            width: parent.r2 * 2px;
+            height: self.width;
+            background: @radial-gradient(circle, root.s.frost.with-alpha(0.22) 0%, root.s.frost.with-alpha(0.05) 60%, root.s.frost.with-alpha(0) 100%);
+        }
+        property <int> n: max(8, round(root.W / 26));
+        for i in 40: Rectangle {
+            property <float> u: root.hash(i + 5.5);
+            property <float> v: root.hash(i + 7.3);
+            property <float> len: 10 + 26 * self.v * self.v;
+            property <float> w: 4 + 4 * self.u;
+            property <float> cx: (i + 0.5) * (root.W / parent.n) + (self.u - 0.5) * 8;
+            property <float> gq: mod(root.t / (3.5 + 3 * self.u) + self.v, 1);
+            property <float> dq: mod(root.t / (6 + 5 * self.u) + self.u, 1);
+            visible: i < parent.n;
+            Path {
+                x: (parent.cx - parent.w / 2) * 1px;
+                y: 0;
+                width: parent.w * 1px;
+                height: parent.len * 1px;
+                viewbox-width: 8;
+                viewbox-height: 10;
+                commands: "M 0 0 Q 2 6 4 10 Q 6 6 8 0 Z";
+                fill: @linear-gradient(180deg, root.s.ice.with-alpha(0.95) 0%, root.s.ice-edge.with-alpha(0.7) 100%);
+                stroke-width: 0;
+            }
+            // Glint sliding down every few seconds.
+            if self.gq < 0.4: Rectangle {
+                x: (parent.cx - parent.w * 0.12 - 0.9) * 1px;
+                y: ((parent.gq / 0.4) * parent.len * 0.85 - 2.4) * 1px;
+                width: 1.8px;
+                height: 4.8px;
+                border-radius: 0.9px;
+                background: white;
+                opacity: sin((parent.gq / 0.4) * 180deg) * 0.9;
+            }
+            // A drip now and then from the longer ones.
+            if self.len > 24 && self.dq < 0.25: Rectangle {
+                x: (parent.cx - 1.4) * 1px;
+                y: (parent.len + (parent.dq / 0.25) * (parent.dq / 0.25) * (root.H - parent.len) * 0.5 - 2.2) * 1px;
+                width: 2.8px;
+                height: 4.4px;
+                border-radius: 1.4px;
+                background: root.s.ice-edge;
+                opacity: 1 - parent.dq / 0.25;
+            }
+        }
+        // Frost sparkles twinkling low in the scene.
+        for i in 10: Path {
+            property <float> u: root.hash(i + 12.1);
+            property <float> v: root.hash(i + 3.3);
+            property <float> tw: pow(max(0, sin(root.t * (45deg + 40deg * self.v) + i * 63deg)), 3);
+            x: (root.W * (0.04 + 0.92 * self.u) - 5) * 1px;
+            y: (root.H * (0.62 + 0.34 * self.v) - 5) * 1px;
+            width: 10px;
+            height: 10px;
+            viewbox-x: -5;
+            viewbox-y: -5;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 0 -5 L 1.2 -1.2 L 5 0 L 1.2 1.2 L 0 5 L -1.2 1.2 L -5 0 L -1.2 -1.2 Z";
+            fill: white;
+            stroke-width: 0;
+            opacity: self.tw < 0.05 ? 0 : self.tw;
+            transform-rotation: root.t * 20deg + i * 30deg;
+            transform-scale-x: (0.6 + 0.6 * self.tw) * 100%;
+            transform-scale-y: (0.6 + 0.6 * self.tw) * 100%;
+        }
+    }
 }
