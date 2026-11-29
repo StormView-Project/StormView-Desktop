@@ -111,6 +111,7 @@ pub struct Settings {
     pub map_layer: String, // radar | aqi
     pub radar_opacity: f32,
     pub radar_tile_quality: u32,
+    pub radar_rendering: String, // device | server
     pub radar_color_scheme: u32,
     pub radar_frame_fade: bool,
     pub radar_smooth: bool,
@@ -166,6 +167,7 @@ impl Default for Settings {
             map_layer: "radar".into(),
             radar_opacity: 0.75,
             radar_tile_quality: 512,
+            radar_rendering: "device".into(),
             radar_color_scheme: 7,
             radar_frame_fade: false,
             radar_smooth: true,

@@ -85,6 +85,32 @@ pub fn save_climate(lat: f64, lon: f64, days: &[ClimateDay]) {
     write(&climate_name(lat, lon), &ClimateFile { at: now_ms(), days: days.to_vec() });
 }
 
+/* ------------------------------------------------------- radar frames */
+
+// The last radar frame list, so the map can start loading the newest known frame
+// right away instead of waiting for the list. LibreWXR keeps past frames for about
+// two hours; only past frames still comfortably inside that are reused.
+#[derive(Serialize, Deserialize)]
+struct FrameEntry {
+    time: i64,
+    path: String,
+}
+
+pub fn save_frames(frames: &[crate::services::RadarFrame]) {
+    let past: Vec<FrameEntry> = frames.iter().filter(|f| f.kind == "past").map(|f| FrameEntry { time: f.time, path: f.path.clone() }).collect();
+    write("radar-frames.json", &past);
+}
+
+pub fn frames() -> Option<Vec<crate::services::RadarFrame>> {
+    let cutoff = now_ms() / 1000 - 100 * 60;
+    let list: Vec<crate::services::RadarFrame> = read::<Vec<FrameEntry>>("radar-frames.json")?
+        .into_iter()
+        .filter(|f| f.time >= cutoff)
+        .map(|f| crate::services::RadarFrame { time: f.time, path: f.path, host: crate::services::LIBREWXR_HOST, kind: "past" })
+        .collect();
+    (!list.is_empty()).then_some(list)
+}
+
 /* ------------------------------------------------------- rain notice */
 
 pub fn last_rain_notice() -> i64 {

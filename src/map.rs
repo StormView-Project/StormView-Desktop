@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lru::LruCache;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
@@ -322,7 +322,54 @@ enum Kind {
     Radar,
 }
 
+/// One on-device radar render: the cache key it fills and where it is.
+#[derive(Clone)]
+struct RadarJob {
+    key: String,
+    frame: RadarFrame,
+    z: i32,
+    x: i64,
+    y: i64,
+}
+
+/// Decoded source tiles, least recently used first out, within a byte budget.
+pub struct RawCache {
+    map: LruCache<String, Arc<crate::radar::RawTile>>,
+    bytes: usize,
+}
+
+const RAW_BUDGET: usize = 192 * 1024 * 1024;
+/// Network requests in flight at once (HTTP/2 multiplexes them on one connection).
+static FETCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+
+impl Default for RawCache {
+    fn default() -> Self {
+        RawCache { map: LruCache::unbounded(), bytes: 0 }
+    }
+}
+
+impl RawCache {
+    fn put(&mut self, k: String, t: Arc<crate::radar::RawTile>) {
+        self.bytes += t.bytes();
+        if let Some(old) = self.map.put(k, t) {
+            self.bytes -= old.bytes();
+        }
+        while self.bytes > RAW_BUDGET {
+            match self.map.pop_lru() {
+                Some((_, v)) => self.bytes -= v.bytes(),
+                None => break,
+            }
+        }
+    }
+}
+
+fn raw_key(path: &str, quality: u32, z: i32, x: i64, y: i64) -> String {
+    format!("raw/{path}/{quality}/{z}/{x}/{y}")
+}
+
 pub struct RadarParams {
+    /// Render radar on the device from source tiles (see radar.rs); else server tiles.
+    pub device: bool,
     pub scheme: u32,
     pub quality: u32,
     pub smooth: bool,
@@ -353,12 +400,23 @@ pub struct Engine {
     pub radar_on: bool,
     pub radar: RadarParams,
     last_radar: HashMap<(i32, i64, i64), Image>,
+    /// On-device radar: decoded source tiles (shared with worker threads), source
+    /// downloads in flight, renders waiting for them, and renders made before a
+    /// neighbour arrived (re-rendered then, so the smoothing stitches across edges).
+    raw: Arc<Mutex<RawCache>>,
+    raw_pending: HashSet<String>,
+    raw_waiters: HashMap<String, Vec<RadarJob>>,
+    incomplete: HashMap<String, (String, i32, i64, i64)>,
     pub alerts: Option<Arc<AlertData>>,
     built: Option<(f64, f64, f64, f64, f64, f64, f64)>, // anchor x/y, covered left/top/right/bottom (anchor-relative), zoom
     models: [Rc<VecModel<MapTile>>; 4],
     pub location: Option<(f64, f64)>,
     pub aqi_image: Option<(Image, f64, f64, f64, f64)>, // world-norm bounds x0,y0,x1,y1
     pub lightning_image: Option<(Image, f64, f64, f64, f64)>, // same, for the strike layer
+    /// Warning polygon under the pointer (index into the alert shapes) and its highlight.
+    hover: Option<usize>,
+    highlight: Option<(Image, f64, f64, f64, f64)>,
+    highlight_view: (f64, f64, f64),
     zoom_target: Option<(f64, f64, f64)>, // target zoom, focus sx, sy
     anim: Option<slint::Timer>,
     dirty_timer: Option<slint::Timer>,
@@ -407,7 +465,11 @@ impl Engine {
             frames: vec![],
             frame_idx: 0,
             radar_on: true,
-            radar: RadarParams { scheme: 7, quality: 512, smooth: true, snow: true, arrows: None },
+            radar: RadarParams { device: true, scheme: 7, quality: 512, smooth: true, snow: true, arrows: None },
+            raw: Arc::new(Mutex::new(RawCache::default())),
+            raw_pending: HashSet::new(),
+            raw_waiters: HashMap::new(),
+            incomplete: HashMap::new(),
             last_radar: HashMap::new(),
             alerts: None,
             built: None,
@@ -415,6 +477,9 @@ impl Engine {
             location: None,
             aqi_image: None,
             lightning_image: None,
+            hover: None,
+            highlight: None,
+            highlight_view: (f64::NAN, 0.0, 0.0),
             zoom_target: None,
             anim: None,
             dirty_timer: None,
@@ -558,6 +623,16 @@ impl Engine {
         } else {
             b.set_has_aqi(false);
         }
+        if let Some((img, x0, y0, x1, y1)) = &self.highlight {
+            b.set_highlight_image(img.clone());
+            b.set_highlight_x((x0 * s - ax) as f32);
+            b.set_highlight_y((y0 * s - ay) as f32);
+            b.set_highlight_w(((x1 - x0) * s) as f32);
+            b.set_highlight_h(((y1 - y0) * s) as f32);
+            b.set_has_highlight(true);
+        } else {
+            b.set_has_highlight(false);
+        }
         if let Some((img, x0, y0, x1, y1)) = &self.lightning_image {
             b.set_lightning_image(img.clone());
             b.set_lightning_x((x0 * s - ax) as f32);
@@ -591,7 +666,7 @@ impl Engine {
 
     fn radar_key(&self, f: &RadarFrame, z: i32, x: i64, y: i64) -> String {
         let r = &self.radar;
-        format!("radar/{}/{}/{}/{}{}/{}/{z}/{x}/{y}", f.path, r.scheme, r.quality, r.smooth as u8, r.snow as u8, r.arrows.unwrap_or("-"))
+        format!("radar/{}/{}/{}/{}{}{}/{}/{z}/{x}/{y}", f.path, r.scheme, r.quality, r.device as u8, r.smooth as u8, r.snow as u8, r.arrows.unwrap_or("-"))
     }
 
     fn radar_url(&self, f: &RadarFrame, z: i32, x: i64, y: i64) -> String {
@@ -620,6 +695,7 @@ impl Engine {
         self.pending.insert(key.clone());
         let http = self.http.clone();
         let palette = self.palette;
+        let rt = self.rt.clone();
         self.rt.spawn(async move {
             let bytes = async {
                 let r = http.get(&url).send().await.ok()?;
@@ -629,7 +705,8 @@ impl Engine {
                 r.bytes().await.ok()
             }
             .await;
-            let decoded = bytes.and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
+            // Decode on a blocking thread so the network workers keep downloading.
+            let decoded = rt.spawn_blocking(move || bytes.and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
                 let rgba = img.to_rgba8();
                 let (w, h) = rgba.dimensions();
                 let mut px = rgba.into_raw();
@@ -641,7 +718,10 @@ impl Engine {
                     }
                 }
                 SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h)
-            });
+            }))
+            .await
+            .ok()
+            .flatten();
             let _ = slint::invoke_from_event_loop(move || {
                 with(|e| e.loaded(key, decoded));
             });
@@ -780,9 +860,27 @@ impl Engine {
                         progress.1 += 1;
                         if self.radar_images.contains(&k) || self.failed.contains(&k) {
                             progress.0 += 1;
-                        } else if j == 0 || self.pending.len() < 48 {
-                            let url = self.radar_url(&f, rz, wx, ty);
-                            self.request(k, url, Some(Kind::Radar));
+                        } else if j == 0 || self.pending.len() < 96 {
+                            self.request_radar(RadarJob { key: k, frame: f, z: rz, x: wx, y: ty });
+                        }
+                    }
+                }
+            }
+            // On-device: fetch every other frame's source tiles for this view in the
+            // background (no rendering yet), so playback never waits on the network.
+            if self.radar.device && self.pending.len() < 24 && self.raw_pending.len() < 64 {
+                let q = self.radar.quality;
+                let frames = self.frames.clone();
+                'pre: for f in &frames {
+                    for ty in ry0..ry1 {
+                        for tx in rx0..rx1 {
+                            if self.raw_pending.len() >= 64 {
+                                break 'pre;
+                            }
+                            let rk = raw_key(&f.path, q, rz, tx.rem_euclid(rn), ty);
+                            if !self.raw_pending.contains(&rk) && !self.failed.contains(&rk) && !self.raw.lock().unwrap().map.contains(&rk) {
+                                self.fetch_raw(rk, f, rz, tx.rem_euclid(rn), ty);
+                            }
                         }
                     }
                 }
@@ -798,6 +896,9 @@ impl Engine {
         let (l, t) = (x0 as f64 * bsize - anchor.0, if y0 == 0 { f64::MIN } else { y0 as f64 * bsize - anchor.1 });
         let (r, b) = (x1 as f64 * bsize - anchor.0, if y1 >= n { f64::MAX } else { y1 as f64 * bsize - anchor.1 });
         self.built = Some((anchor.0, anchor.1, l, t, r, b, self.zoom));
+        if self.hover.is_some() && self.zoom_target.is_none() && self.highlight_view.0 != self.zoom {
+            self.draw_highlight();
+        }
         self.apply_offset();
         let b = app.global::<MapBridge>();
         b.set_radar_progress(if progress.1 == 0 || progress.0 >= progress.1 { -1.0 } else { progress.0 as f32 / progress.1 as f32 });
@@ -851,6 +952,168 @@ impl Engine {
         }
     }
 
+    /* ------------------------------------------------------- on-device radar */
+
+    fn request_radar(&mut self, job: RadarJob) {
+        if !self.radar.device {
+            let url = self.radar_url(&job.frame, job.z, job.x, job.y);
+            self.request(job.key, url, Some(Kind::Radar));
+            return;
+        }
+        if self.cached(&job.key) || self.pending.contains(&job.key) || self.failed.contains(&job.key) {
+            return;
+        }
+        self.pending.insert(job.key.clone());
+        let rk = raw_key(&job.frame.path, self.radar.quality, job.z, job.x, job.y);
+        if self.raw.lock().unwrap().map.contains(&rk) {
+            self.spawn_render(job);
+            return;
+        }
+        let (f, z, x, y) = (job.frame.clone(), job.z, job.x, job.y);
+        self.raw_waiters.entry(rk.clone()).or_default().push(job);
+        if !self.raw_pending.contains(&rk) {
+            self.fetch_raw(rk, &f, z, x, y);
+        }
+    }
+
+    /// Download + decode one source tile on the runtime (decode on a blocking thread).
+    fn fetch_raw(&mut self, rk: String, f: &RadarFrame, z: i32, x: i64, y: i64) {
+        self.raw_pending.insert(rk.clone());
+        let url = format!("{}{}/{}/{z}/{x}/{y}/{}/0_1.png", f.host, f.path, self.radar.quality, crate::radar::SOURCE_SCHEME);
+        let http = self.http.clone();
+        let rt = self.rt.clone();
+        let path = f.path.clone();
+        self.rt.spawn(async move {
+            let bytes = {
+                let _slot = FETCH_SLOTS.acquire().await;
+                async {
+                    let r = http.get(&url).send().await.ok()?;
+                    if !r.status().is_success() {
+                        return None;
+                    }
+                    r.bytes().await.ok()
+                }
+                .await
+            };
+            let decoded = match bytes {
+                Some(b) => rt.spawn_blocking(move || crate::radar::decode(&b)).await.unwrap_or_else(|e| Err(e.to_string())),
+                None => Err("download failed".into()),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|e| e.raw_arrived(rk, path, z, x, y, decoded));
+            });
+        });
+    }
+
+    fn raw_arrived(&mut self, rk: String, path: String, z: i32, x: i64, y: i64, res: Result<crate::radar::RawTile, String>) {
+        self.raw_pending.remove(&rk);
+        let waiters = self.raw_waiters.remove(&rk).unwrap_or_default();
+        match res {
+            Ok(tile) => {
+                self.raw.lock().unwrap().put(rk, Arc::new(tile));
+                // A background prefetch finished: keep the prefetch going.
+                if waiters.is_empty() && self.raw_pending.len() < 32 {
+                    self.schedule_render();
+                }
+                for job in waiters {
+                    self.spawn_render(job);
+                }
+                // Neighbours rendered before this tile arrived get re-stitched.
+                let n = 1i64 << z;
+                let stale: Vec<String> = self
+                    .incomplete
+                    .iter()
+                    .filter(|(_, (p, iz, ix, iy))| {
+                        *p == path && *iz == z && (iy - y).abs() <= 1 && {
+                            let dx = (ix - x).rem_euclid(n);
+                            dx <= 1 || dx == n - 1
+                        }
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in stale {
+                    self.incomplete.remove(&k);
+                    if self.radar_images.pop(&k).is_some() {
+                        self.schedule_render();
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("[radar] on-device tile {rk}: {e}; using the server's");
+                self.failed.insert(rk);
+                // Fall back to the server-rendered tile for anything waiting.
+                for job in waiters {
+                    self.pending.remove(&job.key);
+                    let url = self.radar_url(&job.frame, job.z, job.x, job.y);
+                    self.request(job.key, url, Some(Kind::Radar));
+                }
+            }
+        }
+    }
+
+    /// Colorize + smooth on a blocking thread from the cached source tiles.
+    fn spawn_render(&mut self, job: RadarJob) {
+        let raw = self.raw.clone();
+        let quality = self.radar.quality;
+        let (scheme, snow, smooth) = (self.radar.scheme, self.radar.snow, self.radar.smooth);
+        self.rt.spawn_blocking(move || {
+            let n = 1i64 << job.z;
+            let tiles: Vec<Option<Option<Arc<crate::radar::RawTile>>>> = {
+                let mut cache = raw.lock().unwrap();
+                (-1..=1)
+                    .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                    .map(|(dx, dy): (i64, i64)| {
+                        let ty = job.y + dy;
+                        if ty < 0 || ty >= n {
+                            return Some(None); // off the top/bottom of the world: empty
+                        }
+                        cache.map.get(&raw_key(&job.frame.path, quality, job.z, (job.x + dx).rem_euclid(n), ty)).cloned().map(Some)
+                    })
+                    .collect()
+            };
+            let centre = tiles[4].clone().flatten();
+            let mut incomplete = false;
+            let buf = match centre {
+                Some(c) if !c.codes.is_empty() => {
+                    let near: Vec<crate::radar::Near> = tiles
+                        .iter()
+                        .map(|t| match t {
+                            Some(Some(t)) if !t.codes.is_empty() => crate::radar::Near::Codes(&t.codes),
+                            Some(_) => crate::radar::Near::Empty,
+                            None => {
+                                incomplete = true;
+                                crate::radar::Near::Unknown
+                            }
+                        })
+                        .collect();
+                    let near: [crate::radar::Near; 9] = near.try_into().ok().unwrap();
+                    let radius = if smooth { crate::radar::blur_radius(c.block, c.size, job.z) } else { 0.0 };
+                    if radius < 0.5 {
+                        incomplete = false;
+                    }
+                    let px = crate::radar::render(&near, c.size, &crate::radar::lut(scheme, snow), radius);
+                    Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, c.size as u32, c.size as u32))
+                }
+                // Nothing in this tile: a small transparent image (still 16 px so
+                // parent-tile fallbacks can clip a quarter/eighth/sixteenth of it).
+                Some(_) => Some(SharedPixelBuffer::<Rgba8Pixel>::new(16, 16)),
+                None => None,
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|e| {
+                    if incomplete {
+                        e.incomplete.insert(job.key.clone(), (job.frame.path.clone(), job.z, job.x, job.y));
+                        if e.incomplete.len() > 4000 {
+                            let live: HashSet<String> = e.radar_images.iter().map(|(k, _)| k.clone()).collect();
+                            e.incomplete.retain(|k, _| live.contains(k));
+                        }
+                    }
+                    e.loaded(job.key, buf);
+                });
+            });
+        });
+    }
+
     fn render_alert(&mut self, key: String, data: Arc<AlertData>, z: i32, x: i64, y: i64) {
         self.pending.insert(key.clone());
         self.rt.spawn_blocking(move || {
@@ -888,6 +1151,9 @@ impl Engine {
 
     pub fn set_alerts(&mut self, data: Option<Arc<AlertData>>) {
         self.alerts = data;
+        // Shape indices change with the data.
+        self.hover = None;
+        self.highlight = None;
         self.failed.retain(|k| !k.starts_with("alert"));
         self.render();
     }
@@ -967,6 +1233,75 @@ impl Engine {
         let img = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h));
         self.lightning_image = Some((img, x0, y0, x1, y1));
         self.apply_offset();
+    }
+
+    /// Track the warning polygon under the pointer (negative coordinates: the pointer
+    /// left the map) and highlight it. Returns whether the pointer is over one.
+    pub fn hover_alert(&mut self, sx: f64, sy: f64) -> bool {
+        let idx = if sx < 0.0 {
+            None
+        } else {
+            let (x, y) = self.screen_to_norm(sx, sy);
+            let x = x.rem_euclid(1.0);
+            self.alerts.as_ref().and_then(|d| d.shapes.iter().rposition(|s| point_in_shape(s, x, y)))
+        };
+        let view = (self.zoom, self.cx, self.cy);
+        if idx != self.hover || (idx.is_some() && view != self.highlight_view) {
+            self.hover = idx;
+            self.draw_highlight();
+        }
+        idx.is_some()
+    }
+
+    /// The hovered polygon, filled to 60% and outlined 3 px (as SkyView does), drawn
+    /// over the current view into an image pinned to the map.
+    fn draw_highlight(&mut self) {
+        self.highlight = None;
+        self.highlight_view = (self.zoom, self.cx, self.cy);
+        if let (Some(i), Some(data)) = (self.hover, self.alerts.clone()) {
+            if let Some(shape) = data.shapes.get(i) {
+                self.highlight = self.rasterize_highlight(shape);
+            }
+        }
+        self.apply_offset();
+    }
+
+    fn rasterize_highlight(&self, s: &AlertShape) -> Option<(Image, f64, f64, f64, f64)> {
+        let (w, h) = (self.w.round().max(1.0) as u32, self.h.round().max(1.0) as u32);
+        let mut pm = tiny_skia::Pixmap::new(w, h)?;
+        let (x0, y0) = self.screen_to_norm(0.0, 0.0);
+        let (x1, y1) = self.screen_to_norm(self.w, self.h);
+        let scale = self.scale();
+        // The map wraps horizontally: draw the copy nearest the view.
+        let shift = ((x0 + x1) / 2.0 - (s.bbox.0 + s.bbox.2) / 2.0).round();
+        let mut pb = tiny_skia::PathBuilder::new();
+        for ring in &s.rings {
+            for (i, &(x, y)) in ring.iter().enumerate() {
+                let (px, py) = (((x + shift - x0) * scale) as f32, ((y - y0) * scale) as f32);
+                if i == 0 { pb.move_to(px, py) } else { pb.line_to(px, py) }
+            }
+            pb.close();
+        }
+        let path = pb.finish()?;
+        let (r, g, b) = ((s.color >> 16) as u8, (s.color >> 8) as u8, s.color as u8);
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        // On top of the tile's own fill (alpha a), alpha b gives 1-(1-a)(1-b) = 0.6.
+        let a = s.fill_alpha.clamp(0.0, 0.59);
+        paint.set_color_rgba8(r, g, b, ((1.0 - 0.4 / (1.0 - a)) * 255.0) as u8);
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::EvenOdd, tiny_skia::Transform::identity(), None);
+        paint.set_color_rgba8(r, g, b, 235);
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 3.0, ..Default::default() }, tiny_skia::Transform::identity(), None);
+        let mut rgba = pm.take();
+        for px in rgba.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a > 0 && a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        let img = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h));
+        Some((img, x0, y0, x1, y1))
     }
 
     /// Strikes within `radius` px of a screen point, nearest first (newest among equals).

@@ -58,6 +58,15 @@ export component MapView inherits Rectangle {
             image-rendering: smooth;
         }
         TileLayer { tiles: MapBridge.alert-tiles; }
+        if MapBridge.has-highlight: Image {
+            x: MapBridge.highlight-x * 1px;
+            y: MapBridge.highlight-y * 1px;
+            width: MapBridge.highlight-w * 1px;
+            height: MapBridge.highlight-h * 1px;
+            source: MapBridge.highlight-image;
+            image-fit: fill;
+            image-rendering: smooth;
+        }
         TileLayer { tiles: MapBridge.label-tiles; }
         if MapBridge.has-pin: Rectangle {
             x: MapBridge.pin-x * 1px - 18px;
@@ -95,7 +104,11 @@ export component MapView inherits Rectangle {
     property <bool> dragged;
 
     ta := TouchArea {
-        mouse-cursor: self.pressed && root.dragged ? grabbing : default;
+        mouse-cursor: self.pressed && root.dragged ? grabbing : MapBridge.link-cursor ? pointer : default;
+        // Hover: warnings highlight and strikes / warnings get a link cursor.
+        changed mouse-x => { if !self.pressed && self.has-hover { MapBridge.hover(self.mouse-x / 1px, self.mouse-y / 1px); } }
+        changed mouse-y => { if !self.pressed && self.has-hover { MapBridge.hover(self.mouse-x / 1px, self.mouse-y / 1px); } }
+        changed has-hover => { if !self.has-hover { MapBridge.hover(-1, -1); } }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down {
                 root.last-x = self.mouse-x;

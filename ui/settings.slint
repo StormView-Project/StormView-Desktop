@@ -391,6 +391,17 @@ component RadarTab inherits VerticalLayout {
             }
         }
         Stack {
+            label: "Rendering";
+            sub: Prefs.radar-rendering == "server" ? "Server — LibreWXR colors and smooths each tile."
+                : Prefs.show-arrows ? "On-device — paused while storm motion arrows are on (the server draws them)."
+                : "On-device — radar is colored and smoothed on your computer: 3–5× smaller downloads, and color scheme or smoothing changes are instant. Matches the server pixel for pixel, snow colors included.";
+            Seg {
+                items: [{ text: "Device", icon: "memory" }, { text: "Server", icon: "cloud" }];
+                current-index: Prefs.radar-rendering == "server" ? 1 : 0;
+                index-changed(i) => { Prefs.set-str("radarRendering", i == 1 ? "server" : "device"); }
+            }
+        }
+        Stack {
             label: "Radar opacity";
             sub: round(Prefs.opacity * 100) + "%";
             Slider {

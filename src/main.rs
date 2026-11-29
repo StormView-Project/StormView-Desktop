@@ -8,6 +8,8 @@ mod http;
 mod lightning;
 mod map;
 mod present;
+mod radar;
+mod radar_colors;
 mod scene;
 mod services;
 mod settings;
@@ -226,6 +228,8 @@ fn sync_prefs() {
         p.set_units(s.units.clone().into());
         p.set_map_layer(s.map_layer.clone().into());
         p.set_tile_quality(s.radar_tile_quality as i32);
+        p.set_radar_rendering(s.radar_rendering.clone().into());
+        p.set_show_arrows(s.show_arrows);
         p.set_opacity(s.radar_opacity);
         p.set_color_scheme(s.radar_color_scheme as i32);
         p.set_polygons(s.show_alert_polygons);
@@ -637,6 +641,7 @@ fn refresh_radar() {
         }
         match res {
             Ok(frames) => {
+                cache::save_frames(&frames);
                 st(|s| s.all_frames = frames);
                 apply_frames();
             }
@@ -674,6 +679,7 @@ fn apply_radar_params() {
     st(|s| {
         let arrows = s.s.show_arrows.then_some(if s.dark { "light" } else { "dark" });
         let p = map::RadarParams {
+            device: s.s.radar_rendering != "server" && !s.s.show_arrows,
             scheme: s.s.radar_color_scheme,
             quality: s.s.radar_tile_quality,
             smooth: s.s.radar_smooth,
@@ -1029,6 +1035,7 @@ fn set_str(key: &str, v: &str) {
             "weatherApi" => { s.weather_api = v; weather_changed = true; }
             "units" => { s.units = v; weather_changed = true; }
             "mapLayer" => { s.map_layer = v; radar_changed = true; map_layer = true; }
+            "radarRendering" => { s.radar_rendering = v; radar_changed = true; }
             "aiProvider" => {
                 s.assistant_base_url = if v == "ollama" { "http://localhost:11434".into() } else { "http://localhost:1234".into() };
                 s.assistant_provider = v;
@@ -1628,6 +1635,17 @@ fn main() -> Result<(), slint::PlatformError> {
         draw_lightning();
     });
     mb.on_clicked(|x, y| map_clicked(x as f64, y as f64));
+    mb.on_hover(|x, y| {
+        let (x, y) = (x as f64, y as f64);
+        // Strikes sit above warnings, so they win the cursor (the warning keeps its highlight).
+        let strike = x >= 0.0
+            && st(|s| s.s.show_lightning).unwrap_or(false)
+            && map::with(|e| !e.strikes_near(x, y, 8.0, &lightning::recent()).is_empty()).unwrap_or(false);
+        let alert = map::with(|e| e.hover_alert(x, y)).unwrap_or(false);
+        if let Some(a) = win() {
+            a.global::<MapBridge>().set_link_cursor(strike || alert);
+        }
+    });
     mb.on_context(|x, y| {
         let Some((lon, lat)) = map::with(|e| e.lonlat_at(x as f64, y as f64)) else { return };
         st(|s| s.ctx = (lat, lon));
@@ -1980,6 +1998,11 @@ fn main() -> Result<(), slint::PlatformError> {
     show_cached_weather();
     refresh_weather();
     refresh_alerts();
+    // Start on the last known frames (still on the server) while the fresh list loads.
+    if let Some(frames) = cache::frames() {
+        st(|s| s.all_frames = frames);
+        apply_frames();
+    }
     refresh_radar();
     refresh_nowcast();
     load_alert_polygons();

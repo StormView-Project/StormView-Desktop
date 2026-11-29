@@ -227,6 +227,15 @@ export global MapBridge {
     in property <float> aqi-y;
     in property <float> aqi-w;
     in property <float> aqi-h;
+    // Hovered warning polygon, and whether the pointer is over something clickable.
+    in property <bool> has-highlight;
+    in property <image> highlight-image;
+    in property <float> highlight-x;
+    in property <float> highlight-y;
+    in property <float> highlight-w;
+    in property <float> highlight-h;
+    in property <bool> link-cursor;
+    callback hover(x: float, y: float);
     in property <bool> has-lightning;
     in property <image> lightning-image;
     in property <float> lightning-x;
@@ -480,6 +489,8 @@ export global Prefs {
     in property <string> units;
     in property <string> map-layer;
     in property <int> tile-quality;
+    in property <string> radar-rendering: "device"; // device | server
+    in property <bool> show-arrows;
     in property <float> opacity;
     in property <int> color-scheme;
     in property <[Toggle]> radar-toggles;

@@ -18,7 +18,7 @@ const SEASONAL: &str = "https://seasonal-api.open-meteo.com/v1/seasonal";
 const OPEN_METEO: &str = "https://api.open-meteo.com/v1/forecast";
 const ARCHIVE: &str = "https://archive-api.open-meteo.com/v1/archive";
 pub const LIBREWXR_API: &str = "https://api.librewxr.net/public/weather-maps.json";
-const LIBREWXR_HOST: &str = "https://api.librewxr.net";
+pub const LIBREWXR_HOST: &str = "https://api.librewxr.net";
 const NWS_ACTIVE: &str = "https://api.weather.gov/alerts/active?status=actual&message_type=alert,update";
 const GEOJSON: &str = "application/geo+json";
 
@@ -515,3 +515,4 @@ mod tests {
         println!("national features: {}, zones {:?} → {} geometries", all["features"].as_array().unwrap().len(), ugc, geos.len());
     }
 }
+
